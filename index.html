@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Публичный каталог WFM Command Center и YourAssistant. Установочные ZIP, выпуски и инструкция для Chrome.">
+  <meta name="theme-color" content="#0c1019">
+  <title>YourAssistant — каталог расширений</title>
+  <link rel="canonical" href="https://danya-66.github.io/yourassistant-downloads/">
+  <link rel="icon" type="image/png" href="./yourassistant.png">
+  <link rel="stylesheet" href="./style.css">
+  <script src="./catalog.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="shell header-content">
+      <a class="brand" href="./" aria-label="YourAssistant, главная">
+        <img src="./yourassistant.png" width="36" height="36" alt="">
+        <span>YourAssistant</span>
+      </a>
+      <nav aria-label="Разделы каталога">
+        <a href="#extensions">Расширения</a>
+        <a href="#install">Установка</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="shell">
+    <section class="intro" aria-labelledby="title">
+      <div>
+        <h1 id="title">Рабочие <span>инструменты</span></h1>
+        <p>Расширения для смен, мониторинга и уведомлений.</p>
+      </div>
+      <div class="share-control">
+        <button class="button button-quiet" type="button" id="share" hidden>
+          <span class="copy-icon" aria-hidden="true"></span> Поделиться каталогом
+        </button>
+        <input id="share-link" type="url" readonly aria-label="Публичная ссылка на каталог" hidden>
+        <p id="share-status" role="status" hidden></p>
+      </div>
+    </section>
+
+    <section class="extension-grid" id="extensions" aria-label="Расширения для Chrome">
+            <article class="extension-card blue" id="wfm" aria-labelledby="wfm-title">
+        <div class="card-top">
+          <img class="app-icon" src="./logo.png" width="64" height="64" alt="">
+          <span class="version">2.3.11</span>
+        </div>
+        <div class="product">
+          <h2 id="wfm-title">WFM Command Center</h2>
+          <p>Текстовые команды для смен, перерывов, фидбэков и отгулов в WFM.</p>
+        </div>
+        <div class="card-download">
+          <a class="button button-primary" id="download-latest" href="./downloads/WFM_Command_Center_2.3.11.zip" download aria-label="Скачать WFM Command Center 2.3.11">
+            <span class="file-icon" aria-hidden="true"></span> Скачать ZIP
+          </a>
+          <span class="file-meta">278 КБ</span>
+        </div>
+        <details class="release-details">
+          <summary>Что нового и архив версий</summary>
+          <div class="release-content" id="releases">
+            <p class="release-date"><time datetime="2026-11-29">29 ноября 2026</time></p>
+            <h3>Удаление перерывов по времени и порядку</h3>
+            <p>По времени начала, по номеру или с конца смены. Предпросмотр показывает точные интервалы из карточки смены.</p>
+            <code class="example">operator1 удалить 2 последних перерыва</code>
+            <ul class="release-list"><li><span><strong>2.3.10</strong> · Проверка частей смены после отгула<span class="file-meta">276 КБ</span></span><a href="./downloads/WFM_Command_Center_2.3.10.zip" download>Скачать 2.3.10</a></li>
+<li><span><strong>2.3.9</strong> · Исправление сохранения отгула<span class="file-meta">275 КБ</span></span><a href="./downloads/WFM_Command_Center_2.3.9.zip" download>Скачать 2.3.9</a></li>
+<li><span><strong>2.3.8</strong> · Отгул через текстовые команды<span class="file-meta">274 КБ</span></span><a href="./downloads/WFM_Command_Center_2.3.8.zip" download>Скачать 2.3.8</a></li>
+<li><span><strong>2.3.7</strong> · Подготовка отгула<span class="file-meta">270 КБ</span></span><a href="./downloads/WFM_Command_Center_2.3.7.zip" download>Скачать 2.3.7</a></li></ul>
+          </div>
+        </details>
+      </article>
+
+      <article class="extension-card violet" id="yourassistant" aria-labelledby="yourassistant-title">
+        <div class="card-top">
+          <img class="app-icon" src="./yourassistant.png" width="64" height="64" alt="">
+          <span class="version">2.3.6.1</span>
+        </div>
+        <div class="product">
+          <h2 id="yourassistant-title">YourAssistant</h2>
+          <p>Диспетчер смены с мониторингом очередей, заявками WFM и уведомлениями из Телемоста.</p>
+        </div>
+        <div class="card-download">
+          <a class="button button-primary" id="download-yourassistant" href="./downloads/YourAssistant_2.3.6.1.zip" download aria-label="Скачать YourAssistant 2.3.6.1">
+            <span class="file-icon" aria-hidden="true"></span> Скачать ZIP
+          </a>
+          <span class="file-meta">141 КБ</span>
+        </div>
+        <details class="release-details">
+          <summary>Что нового</summary>
+          <div class="release-content" >
+            <p class="release-date"><time datetime="2026-11-29">29 ноября 2026</time></p>
+            <h3>Портируемая сборка</h3>
+            <p>Переход к сообщению открывает чат, подключённый в твоём сеансе Телемоста.</p>
+
+
+          </div>
+        </details>
+      </article>
+
+    </section>
+
+    <section class="install" id="install" aria-labelledby="install-title">
+      <div class="install-heading">
+        <h2 id="install-title">Установка в Chrome</h2>
+        <p>Подходит для Chrome 120 и новее.</p>
+      </div>
+      <ol class="install-steps">
+        <li>
+          <h3>Скачай и распакуй</h3>
+          <p>Выбери расширение и распакуй ZIP в отдельную папку.</p>
+        </li>
+        <li>
+          <h3>Открой расширения</h3>
+          <p>Вставь <code>chrome://extensions</code> в адресную строку и включи «Режим разработчика».</p>
+        </li>
+        <li>
+          <h3>Загрузи папку</h3>
+          <p>Нажми «Загрузить распакованное расширение» и выбери папку с <code>manifest.json</code>.</p>
+        </li>
+      </ol>
+      <p class="access-note">Скачать расширения можно без входа. Для функций в WFM, DataLens, Сапчате и Телемосте используются твои рабочие доступы.</p>
+      <details class="update-details">
+        <summary>Как обновить установленное расширение</summary>
+        <p>Распакуй новый ZIP и замени файлы в папке установленного расширения. На странице <code>chrome://extensions</code> нажми «Обновить», затем перезагрузи рабочие вкладки.</p>
+      </details>
+    </section>
+  </main>
+</body>
+</html>
