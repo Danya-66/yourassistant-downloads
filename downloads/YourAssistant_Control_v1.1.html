@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>YourAssistant · Control v1.1</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;background:#101318;color:#eaf0f8;font:14px/1.5 system-ui,sans-serif}
+[hidden]{display:none!important}.shell-header{background:#151a22;border-bottom:1px solid #303845}.shell-inner{max-width:1180px;margin:auto;padding:16px 24px 0}.shell-brand{font-size:11px;letter-spacing:1.6px;font-weight:750;color:#adbbff;margin-bottom:12px}.shell-tabs{display:flex;gap:6px;flex-wrap:wrap}.shell-tab{font:650 14px/1.4 system-ui,sans-serif;border:1px solid transparent;border-bottom:0;border-radius:9px 9px 0 0;background:transparent;color:#a0aab9;padding:12px 21px;cursor:pointer;position:relative}.shell-tab:hover{background:#202837;color:#eaf0f8}.shell-tab[aria-selected="true"]{background:#101318;color:#eaf0f8;border-color:#303845}.shell-tab[aria-selected="true"]::after{content:"";position:absolute;left:14px;right:14px;top:0;height:2px;background:#adbbff;border-radius:2px}.shell-tab:focus-visible{outline:2px solid #adbbff;outline-offset:-4px}#mode-line main,#mode-csat main{padding-top:20px}@media(max-width:680px){.shell-inner{padding:12px 12px 0}.shell-tab{padding:10px 16px}}
+#mode-line{color-scheme:dark;--bg:#101318;--panel:#1a2028;--border:#303845;--muted:#a0aab9;--green:#73e0ad;--red:#ff9393;--accent:#adbbff}
+#mode-line *{box-sizing:border-box}
+#mode-line{margin:0;background:var(--bg);color:#eaf0f8;font:14px/1.5 system-ui,sans-serif}
+#mode-line main{max-width:1180px;margin:auto;padding:28px 22px 60px}
+#mode-line h1{font-size:36px;margin:0}
+#mode-line h2{font-size:19px;margin:0 0 12px}
+#mode-line h3{margin:0 0 10px;font-size:15px}
+#mode-line p{margin:6px 0;color:var(--muted)}
+#mode-line .eyebrow{letter-spacing:2px;color:var(--accent);font-size:11px;font-weight:800}
+#mode-line .top,#mode-line .row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+#mode-line .panel{background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:18px;margin-top:16px}
+#mode-line .pill{font-size:12px;color:var(--accent);border:1px solid var(--border);border-radius:20px;padding:8px 13px}
+#mode-line textarea{width:100%;min-height:145px;background:#11161d;color:#eef3fb;border:1px solid #3a4657;border-radius:9px;padding:12px;font:13px/1.55 ui-monospace,monospace;resize:vertical;margin:9px 0}
+#mode-line button{border:1px solid #455268;background:#263142;color:#eaf0f8;padding:8px 13px;font:600 13px system-ui;border-radius:8px;cursor:pointer}
+#mode-line button:hover{background:#37465e}
+#mode-line button:disabled{opacity:.45;cursor:default}
+#mode-line .primary{background:#b3bfff;color:#121a36;border-color:#b3bfff}
+#mode-line .primary:hover{background:#d0d7ff}
+#mode-line .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+#mode-line .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+#mode-line .stat,#mode-line .card{border:1px solid var(--border);border-radius:11px;padding:13px;background:#151b23}
+#mode-line .num{font-size:28px;font-weight:750}
+#mode-line .muted{color:var(--muted)}
+#mode-line .green{color:var(--green)}
+#mode-line .red{color:var(--red)}
+#mode-line .warn{color:#f5cf83}
+#mode-line .logins{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.65 ui-monospace,monospace;margin:10px 0 0;max-height:160px;overflow:auto}
+#mode-line .tablewrap{overflow:auto}
+#mode-line table{width:100%;border-collapse:collapse;font-size:13px}
+#mode-line th,#mode-line td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--border);vertical-align:top}
+#mode-line th{color:var(--muted);white-space:nowrap}
+#mode-line td:first-child{white-space:nowrap}
+#mode-line summary{cursor:pointer;font-weight:650}
+#mode-line details{margin-top:13px}
+#mode-line label{cursor:pointer}
+#mode-line a{color:var(--accent)}
+#mode-line [hidden]{display:none!important}
+#mode-line .sub{margin-top:18px}
+@media(max-width:650px){#mode-line .grid{grid-template-columns:1fr}
+#mode-line .stats{grid-template-columns:repeat(2,1fr)}
+#mode-line main{padding:18px 12px}}
+#mode-line .version{font-size:13px;font-weight:600;letter-spacing:0;color:var(--muted);vertical-align:middle}
+#mode-line .copy-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+#mode-line .push-copy{border-color:var(--accent);color:var(--accent)}
+#mode-line .result-head{flex-wrap:wrap}
+#mode-csat{color-scheme:dark;--bg:#101318;--panel:#1a2028;--line:#303845;--muted:#a0aab9;--green:#73e0ad;--red:#ff9393;--accent:#adbbff}
+#mode-csat *{box-sizing:border-box}
+#mode-csat{margin:0;background:var(--bg);color:#eaf0f8;font:15px/1.5 system-ui,sans-serif}
+#mode-csat main{max-width:1180px;margin:auto;padding:28px 24px 60px}
+#mode-csat h1{font-size:30px;letter-spacing:-1px;margin:0}
+#mode-csat h2{font-size:19px;margin:0 0 12px}
+#mode-csat p{margin:8px 0;color:var(--muted)}
+#mode-csat .top{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:24px}
+#mode-csat .eyebrow{font-size:11px;letter-spacing:2px;color:var(--accent);font-weight:bold}
+#mode-csat .pill{border:1px solid var(--line);border-radius:20px;padding:7px 12px;color:var(--muted);font-size:12px}
+#mode-csat .panel,#mode-csat .result{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:18px;margin-bottom:16px}
+#mode-csat textarea{width:100%;min-height:180px;resize:vertical;background:#11161e;border:1px solid var(--line);border-radius:9px;color:#eaf0f8;padding:12px;font:13px/1.5 ui-monospace,monospace;outline:none}
+#mode-csat textarea:focus{border-color:var(--accent)}
+#mode-csat button{border:1px solid var(--line);border-radius:8px;padding:9px 14px;background:#252e3a;color:#eaf0f8;font:inherit;cursor:pointer}
+#mode-csat button:hover{filter:brightness(1.2)}
+#mode-csat button:disabled{opacity:.4;cursor:default}
+#mode-csat .primary{background:#b4c0ff;color:#151c33;border-color:transparent;font-weight:700}
+#mode-csat .toolbar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:12px}
+#mode-csat .toolbar .spacer{flex:1}
+#mode-csat .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+#mode-csat .result{margin:0;min-width:0}
+#mode-csat .result-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+#mode-csat .result-head strong{font-size:15px}
+#mode-csat .green{color:var(--green)}
+#mode-csat .red{color:var(--red)}
+#mode-csat .warn{color:#f4c57c}
+#mode-csat .result pre{background:#11161e;border-radius:8px;padding:12px;min-height:55px;white-space:pre-wrap;overflow-wrap:anywhere;margin:12px 0 0;font:14px/1.65 ui-monospace,monospace}
+#mode-csat .section{margin:22px 0 10px}
+#mode-csat .muted{color:var(--muted)}
+#mode-csat .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:18px}
+#mode-csat .stat{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px}
+#mode-csat .stat b{display:block;font-size:26px}
+#mode-csat .stat span{font-size:12px;color:var(--muted)}
+#mode-csat .scroll{overflow:auto}
+#mode-csat table{width:100%;border-collapse:collapse;font-size:13px}
+#mode-csat th,#mode-csat td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+#mode-csat th{color:var(--muted);font-weight:500;white-space:nowrap}
+#mode-csat td:first-child{font-family:ui-monospace,monospace}
+#mode-csat details summary{cursor:pointer;color:var(--accent)}
+#mode-csat #csat-notice{white-space:pre-wrap}
+#mode-csat #csat-output[hidden]{display:none}
+#mode-csat footer{color:var(--muted);font-size:12px;margin-top:20px}
+#mode-csat input[type=file]{display:none}
+#mode-csat .small{font-size:12px}
+@media(max-width:680px){#mode-csat main{padding:18px 12px}
+#mode-csat .grid{grid-template-columns:1fr}
+#mode-csat .stats{grid-template-columns:1fr 1fr}
+#mode-csat .result-head{flex-wrap:wrap}}
+#mode-csat .version{font-size:13px;font-weight:600;letter-spacing:0;color:var(--muted);vertical-align:middle}
+#mode-csat .copy-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+#mode-csat .push-copy{border-color:var(--accent);color:var(--accent)}
+#mode-csat .result-head{flex-wrap:wrap}#mode-logins{color-scheme:dark;--bg:#101318;--panel:#1a2028;--border:#303845;--muted:#a0aab9;--green:#73e0ad;--red:#ff9393;--accent:#adbbff}
+#mode-logins *{box-sizing:border-box}
+#mode-logins{margin:0;background:var(--bg);color:#eaf0f8;font:14px/1.5 system-ui,sans-serif}
+#mode-logins main{max-width:1180px;margin:auto;padding:28px 22px 60px}
+#mode-logins h1{font-size:36px;margin:0}
+#mode-logins h2{font-size:19px;margin:0 0 12px}
+#mode-logins h3{margin:0 0 10px;font-size:15px}
+#mode-logins p{margin:6px 0;color:var(--muted)}
+#mode-logins .eyebrow{letter-spacing:2px;color:var(--accent);font-size:11px;font-weight:800}
+#mode-logins .top,#mode-logins .row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+#mode-logins .panel{background:var(--panel);border:1px solid var(--border);border-radius:14px;padding:18px;margin-top:16px}
+#mode-logins .pill{font-size:12px;color:var(--accent);border:1px solid var(--border);border-radius:20px;padding:8px 13px}
+#mode-logins textarea{width:100%;min-height:145px;background:#11161d;color:#eef3fb;border:1px solid #3a4657;border-radius:9px;padding:12px;font:13px/1.55 ui-monospace,monospace;resize:vertical;margin:9px 0}
+#mode-logins button{border:1px solid #455268;background:#263142;color:#eaf0f8;padding:8px 13px;font:600 13px system-ui;border-radius:8px;cursor:pointer}
+#mode-logins button:hover{background:#37465e}
+#mode-logins button:disabled{opacity:.45;cursor:default}
+#mode-logins .primary{background:#b3bfff;color:#121a36;border-color:#b3bfff}
+#mode-logins .primary:hover{background:#d0d7ff}
+#mode-logins .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+#mode-logins .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+#mode-logins .stat,#mode-logins .card{border:1px solid var(--border);border-radius:11px;padding:13px;background:#151b23}
+#mode-logins .num{font-size:28px;font-weight:750}
+#mode-logins .muted{color:var(--muted)}
+#mode-logins .green{color:var(--green)}
+#mode-logins .red{color:var(--red)}
+#mode-logins .warn{color:#f5cf83}
+#mode-logins .logins{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.65 ui-monospace,monospace;margin:10px 0 0;max-height:160px;overflow:auto}
+#mode-logins .tablewrap{overflow:auto}
+#mode-logins table{width:100%;border-collapse:collapse;font-size:13px}
+#mode-logins th,#mode-logins td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--border);vertical-align:top}
+#mode-logins th{color:var(--muted);white-space:nowrap}
+#mode-logins td:first-child{white-space:nowrap}
+#mode-logins summary{cursor:pointer;font-weight:650}
+#mode-logins details{margin-top:13px}
+#mode-logins label{cursor:pointer}
+#mode-logins a{color:var(--accent)}
+#mode-logins [hidden]{display:none!important}
+#mode-logins .sub{margin-top:18px}
+@media(max-width:650px){#mode-logins .grid{grid-template-columns:1fr}
+#mode-logins .stats{grid-template-columns:repeat(2,1fr)}
+#mode-logins main{padding:18px 12px}}
+#mode-logins .version{font-size:13px;font-weight:600;letter-spacing:0;color:var(--muted);vertical-align:middle}
+#mode-logins .copy-actions{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+#mode-logins .push-copy{border-color:var(--accent);color:var(--accent)}
+#mode-logins .result-head{flex-wrap:wrap}
+
+#mode-logins main{padding-top:20px}
+#mode-logins .logins{max-height:320px;user-select:all}
+#mode-line .trg-title{margin-top:0}
+</style></head><body>
+<header class="shell-header"><div class="shell-inner"><div class="shell-brand">YOURASSISTANT / CONTROL · v1.1</div><nav class="shell-tabs" role="tablist" aria-label="Режим проверки"><button class="shell-tab" id="tab-line" role="tab" type="button" aria-controls="mode-line" aria-selected="true" tabindex="0">Line Control</button><button class="shell-tab" id="tab-csat" role="tab" type="button" aria-controls="mode-csat" aria-selected="false" tabindex="-1">CSAT Control</button><button class="shell-tab" id="tab-logins" role="tab" type="button" aria-controls="mode-logins" aria-selected="false" tabindex="-1">Копировать логины</button></nav></div></header>
+<section id="mode-line" role="tabpanel" aria-labelledby="tab-line"><main><div class="top"><div><h1>Line Control <span class="version">v1.1</span></h1><p>Проверка обязательных линий по штатке · Премиум и БЗ</p></div><div id="line-baseInfo" class="pill"></div></div><section class="panel"><h2>1. Вставь выгрузку операторов</h2><p>Markdown, таблица из дашборда или логин со списком линий в квадратных скобках. Направление берётся из штатки, не из текущих линий.</p><textarea id="line-paste" placeholder="Вставь выгрузку сюда…"></textarea><div class="row"><div><button id="line-run" class="primary">Проверить линии</button> <button id="line-load">Загрузить TXT / MD / TSV</button> <button id="line-clear">Очистить</button><input id="line-file" type="file" accept=".txt,.md,.tsv" hidden></div><span class="muted">Ctrl + Enter</span></div><p id="line-notice" role="status"></p></section><section id="line-output" hidden><div class="panel"><div id="line-stats" class="stats"></div><p>Проверяются только операторы из вставленной выгрузки. Отсутствие оператора в выгрузке не означает, что у него отключены линии.</p></div><div class="panel"><h2>2. Кому подключить обязательные линии</h2><p>«Копировать пуш» — готовый текст с @логинами и конкретными недостающими линиями. При разных наборах линий — отдельные абзацы.</p><div id="line-groups" class="grid"></div><div id="line-perline"></div></div><div class="panel"><h2>БЗ · ТРГ Ультимы</h2><p id="line-trgInfo"></p><div id="line-trgGroups" class="grid"></div><details id="line-trgDetails"><summary>По каждому ТРГ отдельно</summary><div id="line-trgPerline" class="grid sub"></div></details></div><div class="panel"><h2>3. Детализация нарушений</h2><div class="tablewrap"><table><thead><tr><th>Логин</th><th>Направление</th><th>Не хватает обязательных линий</th></tr></thead><tbody id="line-changes"></tbody></table></div><p id="line-nochanges"></p><details><summary>Все проверенные операторы</summary><div class="tablewrap"><table><thead><tr><th>Логин</th><th>Направление</th><th>Обязательные</th><th>Необязательные (подключены)</th><th>Линии вне пресета (информация)</th></tr></thead><tbody id="line-all"></tbody></table></div></details><details><summary>Необязательные линии: отсутствуют (справочно)</summary><p>Не считаются нарушением. ТРГ Ультимы у БЗ проверяются отдельно выше, CSAT — во вкладке CSAT Control.</p><div class="tablewrap"><table><thead><tr><th>Логин</th><th>Направление</th><th>Отсутствуют</th></tr></thead><tbody id="line-optional"></tbody></table></div></details></div><div id="line-manual" class="panel" hidden><h2 class="warn">Ручная проверка</h2><div id="line-warnings"></div></div></section><section class="panel"><details><summary>Эталонные пресеты</summary><div id="line-presets" class="grid"></div><p>«Да» на скриншоте — обязательная линия. «Нет» — необязательная. Дополнительные линии вне пресета не требуют автоматического отключения.</p></details><details><summary>Обновить штатку</summary><p>Скопируй из Excel столбцы A:E (ФИ, Логин, TL, Отдел, Статус) или B:E с заголовками или без. Изменения хранятся в браузере, если доступно локальное хранилище.</p><textarea id="line-roster" placeholder="Вставь строки штатки"></textarea><button id="line-save">Обновить штатку</button> <button id="line-reset">Вернуть исходную</button><p id="line-rosterNotice"></p></details></section></main></section>
+<section id="mode-csat" role="tabpanel" aria-labelledby="tab-csat" hidden><main><div class="top"><div><h1>CSAT Control <span class="version">v1.1</span></h1><p>Проверка подключения линий 1 и 2 · Премиум и БЗ</p></div><div class="pill" id="csat-baseInfo"></div></div><section class="panel"><h2>1. Вставь выгрузку операторов</h2><p>Markdown-таблица, данные из буфера обмена с логином и списком навыков, или текстовый файл. Проверяются только операторы из этой выгрузки.</p><textarea id="csat-paste" spellcheck="false" placeholder="Вставь сюда выгрузку из мониторинга…"></textarea><div class="toolbar"><button class="primary" id="csat-run">Проверить линии</button><button id="csat-load">Открыть TXT / MD / TSV</button><input id="csat-file" type="file" accept=".txt,.md,.tsv,.csv,text/plain"><button id="csat-clear">Очистить</button><span class="spacer"></span><span class="small muted">Ctrl + Enter — проверить</span></div><p id="csat-notice" role="status"></p></section><section id="csat-output" hidden><h2>2. Результат проверки</h2><div class="stats" id="csat-stats"></div><div id="csat-cards"></div><section class="panel section" id="csat-manual" hidden><h2 class="warn">Нужна ручная проверка</h2><div id="csat-manualText"></div></section><section class="panel section"><h2>Детализация изменений</h2><div class="scroll"><table><thead><tr><th>Логин</th><th>Направление</th><th>CSAT</th><th>Оценок</th><th>Тег</th><th>Действие</th><th>Навыки для изменения</th></tr></thead><tbody id="csat-changes"></tbody></table></div><p id="csat-emptyChanges"></p></section><details class="panel"><summary>Все проверенные операторы</summary><div class="scroll"><table><thead><tr><th>Логин</th><th>Направление</th><th>CSAT</th><th>Оценок</th><th>Тег</th><th>Допуск</th><th>Линии 1 и 2</th></tr></thead><tbody id="csat-all"></tbody></table></div></details></section><details class="panel"><summary>База CSAT и правила проверки</summary><p>Исходная база: «1 и 2 моя.xlsx», ноябрь. Допуск: галочка «теги» ИЛИ (CSAT строго больше 4 И количество оценок строго больше 50).</p><p>Премиум: eda-ult12-clients, eda-ult12-couriers.<br>БЗ: eda_bz_csat12, eda_flz_csat12.</p><p>Обновление базы на следующий месяц: скопируй из Excel столбцы B:G (логин, руководитель, направление, количество оценок, CSAT, теги) без изменения их порядка и вставь сюда. Галочки распознаются как TRUE/ИСТИНА/1/✓, пустое поле — нет галочки. Необычные значения тегов будут показаны при проверке.</p><textarea id="csat-basePaste" spellcheck="false" placeholder="Вставь новую таблицу B:G из Excel…" style="min-height:100px"></textarea><div class="toolbar"><button id="csat-updateBase">Заменить базу</button><button id="csat-resetBase">Вернуть ноябрьскую базу</button><button id="csat-exportBase">Скачать текущую базу TSV</button></div><p id="csat-baseNotice" role="status"></p></details><footer>Работает локально, без отправки данных в интернет. Не меняет навыки автоматически. «Копировать пуш» — только готовый текст с @упоминаниями и точными линиями. Для списков логинов используй отдельную вкладку.</footer></main></section><section id="mode-logins" role="tabpanel" aria-labelledby="tab-logins" hidden><main><div class="top"><div><h1>Копировать логины</h1><p>Разбивка выгрузки по направлениям из штатки Line Control</p></div><div class="pill" id="logins-baseInfo"></div></div><section class="panel"><h2>Вставь выгрузку операторов</h2><textarea id="logins-paste" spellcheck="false" placeholder="Вставь ту же выгрузку из мониторинга…"></textarea><div class="row"><div><button id="logins-run" class="primary">Разделить логины</button> <button id="logins-load">Загрузить файл</button> <button id="logins-clear">Очистить</button><input id="logins-file" type="file" accept=".txt,.md,.tsv,.csv,text/plain" hidden></div><span class="muted">Ctrl + Enter</span></div><p id="logins-notice" role="status"></p></section><section id="logins-output" hidden><div id="logins-groups" class="grid"></div><details class="panel" id="logins-manual" hidden><summary id="logins-manualTitle">Не распределены</summary><div id="logins-warnings"></div></details></section><p>Включаются работающие сотрудники из выгрузки, в том числе с пустым списком линий. Логины без @, по одному на строку, без дублей.</p></main></section>
+<script>
+(() => {
+
+const ORIGINAL={"wetnia": ["Большие заказы", "Работает"], "st-marussia": ["Большие заказы", "Работает"], "ludmila-93": ["Большие заказы", "Работает"], "sergeeva87": ["Большие заказы", "Работает"], "dashaleshko": ["Большие заказы", "Работает"], "elenanik06": ["Большие заказы", "Работает"], "gglii": ["Большие заказы", "Работает"], "marimaslova": ["Большие заказы", "Работает"], "martdasha": ["Большие заказы", "Работает"], "meleschenko-n": ["Большие заказы", "Работает"], "irinaesina": ["Большие заказы", "Работает"], "inga0407": ["Большие заказы", "Работает"], "baranova011": ["Большие заказы", "Работает"], "nyrkovaleria": ["Большие заказы", "Работает"], "uriimilkov": ["Большие заказы", "Работает"], "kecheshir": ["Большие заказы", "Работает"], "pilnikovae": ["Большие заказы", "Работает"], "k-o-olegovna": ["Большие заказы", "Работает"], "dima-01": ["Большие заказы", "Работает"], "sercake": ["Большие заказы", "Работает"], "lilyabrat": ["Большие заказы", "Работает"], "dmitriy3327": ["Большие заказы", "Работает"], "andofrost": ["Большие заказы", "Работает"], "seleznevanast": ["Большие заказы", "Работает"], "alina-malina9": ["Большие заказы", "Работает"], "anikina-anast": ["Большие заказы", "Работает"], "lychee": ["Большие заказы", "Работает"], "natulyatalant": ["Большие заказы", "Работает"], "natshamp": ["Большие заказы", "Работает"], "himera74ru": ["Большие заказы", "Работает"], "nikitaenot": ["Большие заказы", "Работает"], "aigensol": ["Большие заказы", "Работает"], "vasinahoma": ["Большие заказы", "Работает"], "annamilki": ["Большие заказы", "Работает"], "vakhrushevden": ["Большие заказы", "Работает"], "nazmutdinov-r": ["Большие заказы", "Работает"], "balanyan": ["Большие заказы", "Работает"], "narakarimova": ["Большие заказы", "Работает"], "kagarmanovagl": ["Большие заказы", "Работает"], "tat-kuznecova": ["Большие заказы", "Работает"], "eluzaceta27": ["Большие заказы", "Работает"], "helperigor": ["Большие заказы", "Работает"], "kris-stina": ["Большие заказы", "Работает"], "butlaichik": ["Большие заказы", "Работает"], "rudikovaasia": ["Большие заказы", "Работает"], "gadalinvlad": ["Большие заказы", "Работает"], "vinastysi": ["Большие заказы", "Работает"], "elizamelya": ["Большие заказы", "Работает"], "irinagernovic": ["Большие заказы", "Работает"], "lesyakonakova": ["Большие заказы", "Работает"], "ignatevdanila": ["Большие заказы", "Работает"], "kichiro": ["Большие заказы", "Работает"], "kristina98-21": ["Большие заказы", "Работает"], "slawick8": ["Большие заказы", "Работает"], "kacmanzett": ["Большие заказы", "Работает"], "morozovata80": ["Большие заказы", "Работает"], "di-vungu": ["Большие заказы", "Работает"], "utvarvara": ["Большие заказы", "Работает"], "ovprischepa": ["Большие заказы", "Работает"], "krominaanna": ["Большие заказы", "Работает"], "hritonenkov": ["Premium", "Работает"], "ghoulnana": ["Premium", "Работает"], "v-v-lesnyh": ["Premium", "Работает"], "vstpunk": ["Premium", "Работает"], "fraksimus": ["Premium", "Работает"], "anastpopova20": ["Premium", "Работает"], "yuraholopov": ["Premium", "Работает"], "dm-vo": ["Premium", "Работает"], "masha26072004": ["Premium", "Работает"], "albert-almaev": ["Premium", "Работает"], "k-ponomarewa2": ["Premium", "Работает"], "tatana2929": ["Premium", "Работает"], "wixsell": ["Premium", "Работает"], "workup-loner": ["Premium", "Работает"], "tastanow": ["Premium", "Работает"], "mordvinovgleb": ["Premium", "Работает"], "al-v-melniko": ["Premium", "Работает"], "yuliyagateeva": ["Premium", "Работает"], "a-kostromitsk": ["Premium", "Работает"], "mishinapol": ["Premium", "Работает"], "fplken": ["Premium", "Работает"], "rhwdan": ["Premium", "Работает"], "myakotkinasa": ["Premium", "Работает"], "dzyuband2004": ["Premium", "Работает"], "sxbini": ["Premium", "Работает"], "filippchris": ["Premium", "Работает"], "afinogenova15": ["Premium", "Работает"], "tanyamishania": ["Premium", "Работает"], "iwansizov": ["Premium", "Работает"], "babushkinamju": ["Premium", "Работает"], "demidovam19": ["Premium", "Работает"], "katarina1911": ["Premium", "Работает"], "shironosovdmi": ["Premium", "Работает"], "mmelkayaa": ["Premium", "Работает"], "oshkathy": ["Premium", "Работает"], "nkkoha": ["Premium", "Работает"], "elukavski": ["Premium", "Работает"], "lngribenyuk": ["Premium", "Работает"], "kseniyakh15": ["Premium", "Работает"], "kazaakovv": ["Premium", "Работает"], "an-chigrinova": ["Premium", "Работает"], "ponai-pavel": ["Premium", "Работает"], "grishakreg": ["Premium", "Работает"], "antropova64": ["Premium", "Работает"], "tskoles96": ["Premium", "Работает"], "niurca1990": ["Premium", "Работает"], "veronkozyreva": ["Premium", "Работает"], "annaosadze4": ["Premium", "Работает"], "kolesalisa": [null, "Уволен"], "volic96": [null, "Уволен"], "stpdcup1d": [null, "Уволен"], "pkbareysha": [null, "Уволен"], "a-a-davlyatsh": [null, "Уволен"], "dinazakirova": [null, "Ротация"], "yuliashemchak": [null, "Ротация"], "p-dimka-n": [null, "Уволен"], "kostyuk-darya": [null, "Уволен"], "akoverda": [null, "Уволен"], "s-v-dymchenko": [null, "Уволен"], "chinimahyma": [null, "Уволен"], "gotkakolgotka": [null, "Уволен"], "kuzzaww": [null, "Уволен"], "mrknll": [null, "Уволен"], "danilzzz": [null, "Уволен"], "olyasem": [null, "Ротация"], "lina-birukova": [null, "Ротация"], "dar21salnikov": [null, "Декрет"]};
+const P='Premium', B='Большие заказы';
+const TRG_ULT=['ТРГ_УЛЬТИМА_Заказ отменен','ТРГ_УЛЬТИМА_Курьер не назначен'];
+const PRESETS={ [P]:{required:['Еда Курьер Ультима','Еда клиент чаты Ультима','Большие заказы еды','Еда: Ультима Исходящие','Проактив клиенты','ТРГ_УЛЬТИМА_Заказ отменен','ТРГ_УЛЬТИМА_Курьер не назначен'],optional:['Еда Клиент Чаты Цветы','eda_track_servisyandeksai','eda_track_tajnyjpokupatel','eda-ult12-clients','eda-ult12-couriers']},[B]:{required:['Большие заказы еды','Клиенты Заказ без адреса','Еда Клиент Чаты Цветы','Спасение заказов еды исходящие','Еда Клиент Чаты Елки','ТРГ_БЗ_Слоник'],optional:['Еда клиент чаты Ультима','eda_bz_csat12','eda_flz_csat12','Проактив клиенты','Эскалации Курьеров Цветы','ТРГ_БЗ_Заказ отменен','ТРГ_БЗ_Курьер не назначен','eda-ult12-clients','eda-ult12-couriers','ТРГ_УЛЬТИМА_Заказ отменен','ТРГ_УЛЬТИМА_Курьер не назначен']}};
+const norm=s=>String(s??'').normalize('NFC').trim().toLowerCase().replace(/ё/g,'е').replace(/\s+/g,' ');
+const aliases={'eda_ultima_clients':norm('Еда клиент чаты Ультима'),'eda_ultima_couriers':norm('Еда Курьер Ультима')};
+const key=s=>aliases[norm(s)]||norm(s);const label=d=>d===P?'Премиум':'БЗ';
+function parseExport(raw){const rows=new Map(),conflicts=new Set(),warnings=[];const text=raw.replace(/\r\n?/g,'\n').replace(/\\[ \t]*\n/g,'\n');
+ const add=(l,skills)=>{l=norm(l);if(!l||l==='login')return;const names=skills.split(',').map(s=>s.trim()).filter(Boolean);const set=new Set(names.map(key));const signature=JSON.stringify([...set].sort());if(rows.has(l)&&rows.get(l).signature!==signature){conflicts.add(l);return;}rows.set(l,{login:l,names,set,signature});};
+ const re=/(?:^|\n)[ \t]*(?:\|[ \t]*)?(?:\[([a-z0-9][a-z0-9._-]*)\]\(https?:\/\/[^)]+\)|@?([a-z0-9][a-z0-9._-]*))[ \t]*(?:\|[ \t]*|\t+|\n[ \t]*| +)\[([^\[\]]*)\]/gi;for(const m of text.matchAll(re))add(m[1]||m[2],m[3]);
+ for(const line of text.split('\n')){const m=line.match(/^\s*@?([a-z0-9][a-z0-9._-]*)\t+([^\t]+)(?:\t|$)/i);if(m&&!m[2].trim().startsWith('[')&&/(еда|eda|заказ|проактив|трг)/i.test(m[2]))add(m[1],m[2]);}
+ const links=[...text.matchAll(/\[([a-z0-9][a-z0-9._-]*)\]\(https?:\/\/staff\.yandex-team\.ru\/[^)]+\)/gi)].map(m=>norm(m[1]));for(const l of new Set(links))if(!rows.has(l))warnings.push(l+': не прочитан список линий');
+ // Standalone known/unknown login immediately followed by a broken bracketed list.
+ for(const m of text.matchAll(/(?:^|\n)[ \t]*@?([a-z0-9][a-z0-9._-]*)[ \t]*\n[ \t]*\[/gi)){const l=norm(m[1]);if(!rows.has(l))warnings.push(l+': неполный список линий');}
+ return {rows,conflicts,warnings:[...new Set(warnings)]};}
+function evaluate(raw,base){const {rows,conflicts,warnings}=parseExport(raw);const all=[],manual=[...warnings];for(const [login,r] of rows){if(conflicts.has(login)){manual.push(login+': разные списки линий в повторных строках');continue;}if(!Object.hasOwn(base,login)){manual.push(login+': нет в штатке');continue;}const [dir,status]=base[login];if(norm(status)!=='работает'||!Object.hasOwn(PRESETS,dir)){manual.push(login+': '+(status||'нет статуса')+' / '+(dir||'нет направления'));continue;}if(!r.set.size){manual.push(login+": пустой список линий — на перерыве или линии не видны; не формируем пуш");continue;}const p=PRESETS[dir],known=new Set([...p.required,...p.optional].map(key));const missing=p.required.filter(x=>!r.set.has(key(x))),presentOptional=p.optional.filter(x=>r.set.has(key(x))),missingOptional=p.optional.filter(x=>!r.set.has(key(x))&&!(dir===B&&TRG_ULT.includes(x))),extras=r.names.filter(x=>!known.has(key(x)));all.push({login,dir,missing,presentOptional,missingOptional,extras,trgMissing:dir===B?TRG_ULT.filter(x=>!r.set.has(key(x))):[]});}return {all,changes:all.filter(x=>x.missing.length),manual,total:rows.size};}
+function parseRoster(text){const out=Object.create(null);for(const [i,l] of text.replace(/\r/g,'').split('\n').entries()){if(!l.trim())continue;const c=l.split('\t').map(s=>s.trim());if(c.some(s=>norm(s)==='логин')&&c.some(s=>norm(s)==='отдел'))continue;const offset=c.length>=5?1:0;if(c.length<4)throw Error('Строка '+(i+1)+': нужны столбцы B:E или A:E');const login=norm(c[offset]),d=norm(c[offset+2]),status=c[offset+3];if(!/^[a-z0-9][a-z0-9._-]*$/.test(login))throw Error('Строка '+(i+1)+': неверный логин');let dir=['premium','премиум','ультима'].includes(d)?P:['большие заказы','бз'].includes(d)?B:null;if(norm(status)==='работает'&&!dir)throw Error(login+': неизвестное направление');if(Object.hasOwn(out,login))throw Error(login+': повтор в штатке');out[login]=[dir,status];}if(!Object.values(out).some(([d,s])=>d&&norm(s)==='работает'))throw Error('Нет работающих операторов');return out;}
+let base=ORIGINAL;const STORAGE='line-control-roster-v1';try{const saved=JSON.parse(localStorage.getItem(STORAGE)||'null');if(saved&&Object.values(saved).some(v=>Array.isArray(v)&&v[0]&&norm(v[1])==='работает'))base=saved;}catch(e){}
+const $=id=>document.getElementById('line-'+id);function el(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;}function info(){$('baseInfo').textContent='Штатка · Премиум '+Object.values(base).filter(x=>x[0]===P&&norm(x[1])==='работает').length+' · БЗ '+Object.values(base).filter(x=>x[0]===B&&norm(x[1])==='работает').length;loginInfo();}info();
+// Group only operators with exactly the same requested lines.
+function pushText(rows, action='add'){
+ const groups=new Map();
+ for(const row of rows){const lines=[...new Set(row.lines)].filter(Boolean);if(!lines.length)continue;
+  const key=JSON.stringify([...lines].sort());if(!groups.has(key))groups.set(key,{lines,logins:new Set()});groups.get(key).logins.add(row.login);}
+ const messages=[...groups.values()].map(({lines,logins})=>{
+  const names=[...logins];const verb=action==='remove'?(names.length===1?'отключи':'отключите'):(names.length===1?'подключи':'подключите');
+  return names.map(l=>'@'+l).join(' ')+' '+verb+', пожалуйста, '+(lines.length===1?'линию ':'линии ')+lines.join(', ');
+ });
+ return messages.length?messages.join('\n\n')+'\n\nСкрин в треды':'';
+}
+async function copy(text,b){let ok=false;try{await navigator.clipboard.writeText(text);ok=true;}catch(e){const t=el('textarea');t.value=text;t.style.position='fixed';t.style.opacity='0';document.body.append(t);t.select();try{ok=document.execCommand('copy');}catch(e){}t.remove();}const prev=b.textContent;b.textContent=ok?'Скопировано ✓':'Не удалось скопировать';setTimeout(()=>b.textContent=prev,1400);}
+function card(title,logins,pushRows){const c=el('div',undefined,'card'),r=el('div',undefined,'row');r.append(el('h3',title+' · '+logins.length,logins.length?'warn':'green'));const push=el('button','Копировать пуш','push-copy');const message=pushText(pushRows);push.disabled=!message;push.onclick=()=>copy(message,push);const actions=el('div',undefined,'copy-actions');actions.append(push);r.append(actions);c.append(r,el('div',logins.join('\n')||'Нет выявленных нарушений',logins.length?'logins':'muted'));return c;}
+function table(id,rows){const t=$(id);t.replaceChildren();for(const r of rows){const tr=el('tr');for(const v of r)tr.append(el('td',v));t.append(tr);}}
+function run(){const r=evaluate($('paste').value,base);$('output').hidden=false;$('notice').textContent=r.total?'Распознано '+r.total+' уникальных логинов.':'Не удалось распознать операторов. Проверь формат выгрузки.';const st=$('stats');st.replaceChildren();for(const [name,n,cls] of [['Распознано',r.total,''],['Основные линии ОК',r.all.length-r.changes.length,'green'],['Основные: поправить',r.changes.length,'red'],['На ручную проверку',r.manual.length,'warn']]){const e=el('div',undefined,'stat');e.append(el('div',name,'muted'),el('div',n,'num '+cls));st.append(e);}const g=$('groups');g.replaceChildren();const pl=$('perline');pl.replaceChildren();for(const dir of [P,B]){const changes=r.changes.filter(x=>x.dir===dir);g.append(card(label(dir),changes.map(x=>x.login),changes.map(x=>({login:x.login,lines:x.missing}))));const d=el('details');d.append(el('summary',label(dir)+' — копирование по каждой недостающей линии'));const grid=el('div',undefined,'grid sub');for(const line of PRESETS[dir].required){const list=changes.filter(x=>x.missing.includes(line)).map(x=>x.login);if(list.length)grid.append(card(line,list,list.map(login=>({login,lines:[line]}))));}if(!grid.children.length)grid.append(el('p','Нет недостающих обязательных линий.'));d.append(grid);pl.append(d);}renderTrg(r);table('changes',r.changes.map(x=>[x.login,label(x.dir),x.missing.join(' · ')]));$('nochanges').textContent=r.changes.length?'':r.all.length?'По основным обязательным линиям нарушений нет.':'Нет сотрудников, которых удалось проверить.';table('all',r.all.map(x=>[x.login,label(x.dir),x.missing.length?'Не хватает: '+x.missing.join(' · '):'Все подключены',x.presentOptional.join(' · ')||'—',x.extras.join(' · ')||'—']));table('optional',r.all.filter(x=>x.missingOptional.length).map(x=>[x.login,label(x.dir),x.missingOptional.join(' · ')]));$('manual').hidden=!r.manual.length;$('warnings').replaceChildren(...r.manual.map(x=>el('p',x)));}
+function renderTrg(r){
+ const checked=r.all.filter(x=>x.dir===B), missing=checked.filter(x=>x.trgMissing.length);
+ $('trgInfo').textContent=checked.length?`Проверено БЗ: ${checked.length} · Не хватает ТРГ: ${missing.length}`:'Нет БЗ с доступными списками линий для проверки.';
+ $('trgGroups').replaceChildren();$('trgPerline').replaceChildren();$('trgDetails').hidden=!missing.length;$('trgDetails').open=false;
+ if(checked.length){$('trgGroups').append(card('Не хватает одного или двух ТРГ',missing.map(x=>x.login),missing.map(x=>({login:x.login,lines:x.trgMissing}))));
+ for(const line of TRG_ULT){const list=missing.filter(x=>x.trgMissing.includes(line));$('trgPerline').append(card(line,list.map(x=>x.login),list.map(x=>({login:x.login,lines:[line]}))));}}
+}
+for(const dir of [P,B]){const c=el('div',undefined,'card');c.append(el('h3',label(dir)),el('div','Обязательные ('+PRESETS[dir].required.length+')','green'));for(const x of PRESETS[dir].required)c.append(el('div',x));c.append(el('p','Необязательные ('+PRESETS[dir].optional.length+')'));for(const x of PRESETS[dir].optional)c.append(el('div',x,'muted'));$('presets').append(c);}
+$('run').onclick=run;$('paste').onkeydown=e=>{if(e.ctrlKey&&e.key==='Enter'){e.preventDefault();run();}};$('clear').onclick=()=>{$('paste').value='';$('output').hidden=true;$('notice').textContent='';$('paste').focus();};$('load').onclick=()=>$('file').click();$('file').onchange=async e=>{try{if(e.target.files[0]){$('paste').value=await e.target.files[0].text();run();}}catch(err){$('notice').textContent=err.message;}e.target.value='';};$('save').onclick=()=>{try{const next=parseRoster($('roster').value);if(!confirm('Заменить штатку на '+Object.keys(next).length+' записей?'))return;base=next;let msg='Штатка обновлена.';try{localStorage.setItem(STORAGE,JSON.stringify(base));}catch(e){msg+=' Браузер не разрешил сохранение, действует до закрытия страницы.';}$('rosterNotice').textContent=msg;info();if($('paste').value)run();if(l$('paste').value.trim())runLogins();}catch(e){$('rosterNotice').textContent=e.message;}};$('reset').onclick=()=>{if(!confirm('Вернуть исходную штатку?'))return;base=ORIGINAL;try{localStorage.removeItem(STORAGE);}catch(e){}info();$('rosterNotice').textContent='Исходная штатка восстановлена.';if($('paste').value)run();if(l$('paste').value.trim())runLogins();};
+
+
+function l$(id){return document.getElementById('logins-'+id);}
+function loginInfo(){l$('baseInfo').textContent='Штатка из Line Control · '+Object.values(base).filter(x=>norm(x[1])==='работает'&&[P,B].includes(x[0])).length+' операторов';}
+function splitLogins(raw,roster){
+ const {rows,warnings}=parseExport(raw);const found=new Set(rows.keys());
+ // A valid staff link identifies a login even if its skill list was malformed.
+ for(const m of raw.matchAll(/\[([a-z0-9][a-z0-9._-]*)\]\(https?:\/\/staff\.yandex-team\.ru\/[^)]+\)/gi))found.add(norm(m[1]));
+ const groups={[P]:[],[B]:[]},manual=[];
+ for(const login of found){if(!Object.hasOwn(roster,login)){manual.push(login+': нет в штатке');continue;}const [dir,status]=roster[login];if(norm(status)!=='работает'||!Object.hasOwn(groups,dir)){manual.push(login+': '+(status||'нет статуса')+' / '+(dir||'нет направления'));continue;}groups[dir].push(login);}
+ return {groups,manual,total:found.size};
+}
+function runLogins(){
+ const r=splitLogins(l$('paste').value,base);l$('output').hidden=false;l$('groups').replaceChildren();
+ l$('notice').textContent=r.total?`В выгрузке: ${r.total} · Распределено: ${r.groups[P].length+r.groups[B].length} · Не распределено: ${r.manual.length}`:'Не удалось распознать логины.';
+ for(const dir of [P,B]){const list=r.groups[dir],c=el('div',undefined,'card'),head=el('div',undefined,'row');head.append(el('h3',(dir===P?'Ультима':'БЗ')+' · '+list.length));const b=el('button','Копировать логины');b.disabled=!list.length;b.onclick=()=>copy(list.join('\n'),b);head.append(b);c.append(head,el('div',list.join('\n')||'Нет логинов',list.length?'logins':'muted'));l$('groups').append(c);}
+ l$('manual').hidden=!r.manual.length;l$('manualTitle').textContent='Не распределены ('+r.manual.length+')';l$('warnings').replaceChildren(...r.manual.map(x=>el('p',x)));
+}
+l$('run').onclick=runLogins;l$('paste').onkeydown=e=>{if(e.ctrlKey&&e.key==='Enter'){e.preventDefault();runLogins();}};
+l$('clear').onclick=()=>{l$('paste').value='';l$('output').hidden=true;l$('notice').textContent='';l$('paste').focus();};
+l$('load').onclick=()=>l$('file').click();l$('file').onchange=async e=>{try{if(e.target.files[0]){l$('paste').value=await e.target.files[0].text();runLogins();}}catch(err){l$('notice').textContent=err.message;}e.target.value='';};
+
+})();
+</script>
+<script>
+(() => {
+
+const ORIGINAL={"aigensol": ["Большие заказы", 4.43, 536, true, ""], "wetnia": ["Большие заказы", 4.41, 114, true, ""], "alina-malina9": ["Большие заказы", 4.34, 221, true, ""], "kristina98-21": ["Большие заказы", 4.33, 258, true, ""], "lilyabrat": ["Большие заказы", 4.32, 176, true, ""], "elenanik06": ["Большие заказы", 4.29, 339, true, ""], "gglii": ["Большие заказы", 4.29, 218, true, ""], "dmitriy3327": ["Большие заказы", 4.28, 388, true, ""], "kecheshir": ["Большие заказы", 4.27, 690, true, ""], "inga0407": ["Большие заказы", 4.26, 462, true, ""], "sercake": ["Большие заказы", 4.25, 464, true, ""], "kagarmanovagl": ["Большие заказы", 4.25, 332, true, ""], "dima-01": ["Большие заказы", 4.24, 544, true, ""], "tat-kuznecova": ["Большие заказы", 4.24, 274, true, ""], "butlaichik": ["Большие заказы", 4.24, 470, true, ""], "slawick8": ["Большие заказы", 4.23, 505, true, ""], "meleschenko-n": ["Большие заказы", 4.22, 750, true, ""], "martdasha": ["Большие заказы", 4.2, 314, true, ""], "kris-stina": ["Большие заказы", 4.2, 622, true, ""], "irinagernovic": ["Большие заказы", 4.2, 388, true, ""], "baranova011": ["Большие заказы", 4.19, 563, true, ""], "elizamelya": ["Большие заказы", 4.19, 79, true, ""], "helperigor": ["Большие заказы", 4.17, 559, true, ""], "gadalinvlad": ["Большие заказы", 4.17, 409, true, ""], "lychee": ["Большие заказы", 4.15, 698, true, ""], "nikitaenot": ["Большие заказы", 4.15, 437, true, ""], "utvarvara": ["Большие заказы", 4.15, 377, true, ""], "vasinahoma": ["Большие заказы", 4.14, 489, true, ""], "sergeeva87": ["Большие заказы", 4.12, 477, true, ""], "kichiro": ["Большие заказы", 4.12, 291, true, ""], "vinastysi": ["Большие заказы", 4.1, 505, true, ""], "anikina-anast": ["Большие заказы", 4.09, 298, true, ""], "kacmanzett": ["Большие заказы", 4.08, 276, true, ""], "ovprischepa": ["Большие заказы", 4.08, 93, true, ""], "k-o-olegovna": ["Большие заказы", 4.07, 411, true, ""], "ludmila-93": ["Большие заказы", 4.05, 541, true, ""], "vakhrushevden": ["Большие заказы", 4.05, 481, true, ""], "ignatevdanila": ["Большие заказы", 4.05, 240, true, ""], "uriimilkov": ["Большие заказы", 4.04, 484, true, ""], "andofrost": ["Большие заказы", 4.04, 521, true, ""], "krominaanna": ["Большие заказы", 4.03, 246, true, ""], "di-vungu": ["Большие заказы", 4.02, 279, true, ""], "irinaesina": ["Большие заказы", 3.98, 329, true, ""], "morozovata80": ["Большие заказы", 3.98, 409, true, ""], "eluzaceta27": ["Большие заказы", 3.88, 482, true, ""], "himera74ru": ["Большие заказы", 3.83, 506, true, ""], "pilnikovae": ["Большие заказы", 3.81, 380, true, ""], "dashaleshko": ["Большие заказы", 3.8, 368, true, ""], "nyrkovaleria": ["Большие заказы", 3.75, 685, true, ""], "st-marussia": ["Большие заказы", 3.71, 537, true, ""], "marimaslova": ["Большие заказы", 3.53, 692, true, ""], "nazmutdinov-r": ["Большие заказы", 3.33, 382, true, ""], "seleznevanast": ["Большие заказы", 3.3, 605, true, ""], "natshamp": ["Большие заказы", 3.12, 614, true, ""], "balanyan": ["Большие заказы", 3.06, 334, true, ""], "lesyakonakova": ["Большие заказы", 3.75, 569, false, ""], "rudikovaasia": ["Большие заказы", 3.82, 492, false, ""], "narakarimova": ["Большие заказы", 3.99, 148, false, ""], "natulyatalant": ["Большие заказы", 3.96, 291, false, ""], "annamilki": ["Большие заказы", 3.92, 159, false, ""], "yuraholopov": ["Premium", 4.66, 724, true, ""], "fraksimus": ["Premium", 4.52, 568, true, ""], "veronkozyreva": ["Premium", 4.52, 283, true, ""], "kseniyakh15": ["Premium", 4.47, 114, true, ""], "workup-loner": ["Premium", 4.46, 212, true, ""], "mordvinovgleb": ["Premium", 4.4, 285, true, ""], "babushkinamju": ["Premium", 4.39, 477, true, ""], "antropova64": ["Premium", 4.35, 298, true, ""], "afinogenova15": ["Premium", 4.33, 427, true, ""], "demidovam19": ["Premium", 4.33, 532, true, ""], "annaosadze4": ["Premium", 4.3, 453, true, ""], "filippchris": ["Premium", 4.29, 232, true, ""], "lina-birukova": ["Premium", 4.28, 386, true, ""], "masha26072004": ["Premium", 4.24, 470, true, ""], "oshkathy": ["Premium", 4.24, 425, true, ""], "an-chigrinova": ["Premium", 4.21, 331, true, ""], "myakotkinasa": ["Premium", 4.2, 481, true, ""], "ghoulnana": ["Premium", 4.18, 806, true, ""], "tatana2929": ["Premium", 4.17, 700, true, ""], "mishinapol": ["Premium", 4.17, 245, true, ""], "vstpunk": ["Premium", 4.16, 552, true, ""], "ponai-pavel": ["Premium", 4.15, 574, true, ""], "tastanow": ["Premium", 4.14, 691, true, ""], "elukavski": ["Premium", 4.14, 257, true, ""], "anastpopova20": ["Premium", 4.12, 300, true, ""], "dm-vo": ["Premium", 4.12, 387, true, ""], "grishakreg": ["Premium", 4.11, 509, true, ""], "shironosovdmi": ["Premium", 4.09, 319, true, ""], "dzyuband2004": ["Premium", 4.07, 241, true, ""], "a-kostromitsk": ["Premium", 4.05, 303, true, ""], "katarina1911": ["Premium", 4.05, 430, true, ""], "yuliyagateeva": ["Premium", 4.02, 400, true, ""], "kazaakovv": ["Premium", 4.02, 591, true, ""], "hritonenkov": ["Premium", 4.01, 211, true, ""], "dar21salnikov": ["Premium", 4.01, 399, false, "декрет"], "iwansizov": ["Premium", 3.99, 797, true, ""], "niurca1990": ["Premium", 3.95, 639, true, ""], "tskoles96": ["Premium", 3.92, 561, true, ""], "albert-almaev": ["Premium", 3.85, 471, true, ""], "sxbini": ["Premium", 3.39, 459, true, ""], "rhwdan": ["Premium", 3.96, 600, false, ""], "nkkoha": ["Premium", 3.95, 536, false, ""], "tanyamishania": ["Premium", 3.85, 550, false, ""], "al-v-melniko": ["Premium", 3.84, 185, false, ""], "mmelkayaa": ["Premium", 3.8, 387, false, ""], "wixsell": ["Premium", 3.78, 167, false, ""], "fplken": ["Premium", 3.7, 121, false, ""], "k-ponomarewa2": ["Premium", 3.68, 311, false, ""], "v-v-lesnyh": ["Premium", 3.36, 11, false, ""]};
+const LINES={'Premium':['eda-ult12-clients','eda-ult12-couriers'],'Большие заказы':['eda_bz_csat12','eda_flz_csat12']};
+const label=d=>d==='Premium'?'Премиум':'БЗ';
+const KEY='csat-control-base-v1';
+function parseExport(raw){
+ const rows=new Map(), warnings=[], conflicts=new Set();
+ const text=raw.replace(/\r\n?/g,'\n').replace(/\\\s*\n/g,'\n');
+ const add=(login,skills)=>{login=login.toLowerCase(); const s=new Set(skills.split(',').map(x=>x.trim().toLowerCase()).filter(Boolean)); const signature=JSON.stringify([...s].sort()); if(rows.has(login)&&rows.get(login).signature!==signature){conflicts.add(login);return;} rows.set(login,{login,skills:s,signature});};
+ // Markdown, TSV and copied cards with bracketed skill lists, including wrapped lines.
+ const bracket=/(?:^|\n)[ \t]*(?:\|[ \t]*)?(?:\[([a-z0-9][a-z0-9._-]*)\]\(https?:\/\/[^)]+\)|@?([a-z0-9][a-z0-9._-]*))[ \t]*(?:\|[ \t]*|\t+|\n[ \t]*)\[([^\]]*)\]/gi;
+ for(const m of text.matchAll(bracket))add(m[1]||m[2],m[3]);
+ // Plain tabular paste without square brackets.
+ for(const line of text.split('\n')){const m=line.match(/^\s*@?([a-z0-9][a-z0-9._-]*)\t+([^\t]+)(?:\t|$)/i);if(m&&!rows.has(m[1].toLowerCase())&&/(еда|eda|заказ|проактив|трг)/i.test(m[2]))add(m[1],m[2]);}
+ const links=[...text.matchAll(/\[([a-z0-9][a-z0-9._-]*)\]\(https?:\/\/staff\.yandex-team\.ru\/[^)]+\)/gi)].map(m=>m[1].toLowerCase());
+ for(const l of new Set(links))if(!rows.has(l))warnings.push(l+': не удалось прочитать список навыков');
+ return {rows,conflicts,warnings};
+}
+function evaluate(raw,base){const {rows,conflicts,warnings}=parseExport(raw);const changes=[],all=[],manual=[...warnings];let ok=0;for(const [login,row] of rows){if(conflicts.has(login)){manual.push(login+': разные списки навыков в повторяющихся строках');continue;}const b=Object.hasOwn(base,login)?base[login]:null;if(!b){manual.push(login+': нет в базе CSAT');continue;}if(!row.skills.size){manual.push(login+": пустой список линий — на перерыве или линии не видны; не формируем пуш");continue;}const [dir,score,count,tag,note]=b;const eligible=tag||(score>4&&count>50);const skills=LINES[dir];const present=skills.filter(x=>row.skills.has(x));const missing=skills.filter(x=>!row.skills.has(x));const foreign=Object.keys(LINES).filter(x=>x!==dir).flatMap(x=>LINES[x]).filter(x=>row.skills.has(x));const r={login,dir,score,count,tag,note,eligible,present,missing};all.push(r);if(note){manual.push(login+': примечание в тегах — '+note+'; допуск проверь вручную');continue;}if(foreign.length){manual.push(login+': CSAT другого направления ('+foreign.join(', ')+'); проверь направление вручную');continue;}if(eligible&&missing.length)changes.push({...r,action:'add',delta:missing});else if(!eligible&&present.length)changes.push({...r,action:'remove',delta:present});else ok++;}return {changes,all,manual,ok,total:rows.size};}
+function parseBase(text){let out=Object.create(null),bad=[];for(const [i,line] of text.replace(/\r/g,'').split('\n').entries()){if(!line.trim())continue;const c=line.split('\t');const login=(c[0]||'').trim().toLowerCase();const d=(c[2]||'').trim().toLowerCase();if(/^(логин|login|№)$/.test(login)||/кол-во оценок|количество оценок/i.test(c[3]||''))continue;if(!login&&c.every(x=>!x.trim()))continue;const dir=d==='premium'||d==='премиум'?'Premium':d==='большие заказы'||d==='бз'?'Большие заказы':null;const num=s=>Number(s.trim().replace(/[\s\u00a0]/g,'').replace(',','.'));const score=num(c[4]||''),count=num(c[3]||'');if(!/^[a-z0-9][a-z0-9._-]*$/.test(login)||!dir||!c[3]?.trim()||!c[4]?.trim()||!Number.isInteger(count)||count<0||!Number.isFinite(score)||score<0||score>5||Object.hasOwn(out,login)){bad.push(i+1);continue;}const t=(c[5]||'').trim(),tag=/^(true|истина|1|✓|✔|☑|да)$/i.test(t),off=/^(false|ложь|0|нет|☐)?$/i.test(t);out[login]=[dir,score,count,tag,tag||off?'':t];}if(bad.length||!Object.keys(out).length)throw Error('База не заменена. Проверь столбцы B:G и строки: '+(bad.join(', ')||'нет данных'));return out;}
+let base=ORIGINAL,baseName='Ноябрь';try{const saved=JSON.parse(localStorage.getItem(KEY)||'null');if(saved?.base&&Object.keys(saved.base).length){base=saved.base;baseName='Обновлённая база';}}catch(e){}
+const $=id=>document.getElementById('csat-'+id);function elem(tag,text,cls){const e=document.createElement(tag);if(text!==undefined)e.textContent=text;if(cls)e.className=cls;return e;}
+function info(){$('baseInfo').textContent=baseName+' · '+Object.keys(base).length+' операторов';}info();
+// Group only operators with exactly the same requested lines.
+function pushText(rows, action='add'){
+ const groups=new Map();
+ for(const row of rows){const lines=[...new Set(row.lines)].filter(Boolean);if(!lines.length)continue;
+  const key=JSON.stringify([...lines].sort());if(!groups.has(key))groups.set(key,{lines,logins:new Set()});groups.get(key).logins.add(row.login);}
+ const messages=[...groups.values()].map(({lines,logins})=>{
+  const names=[...logins];const verb=action==='remove'?(names.length===1?'отключи':'отключите'):(names.length===1?'подключи':'подключите');
+  return names.map(l=>'@'+l).join(' ')+' '+verb+', пожалуйста, '+(lines.length===1?'линию ':'линии ')+lines.join(', ');
+ });
+ return messages.length?messages.join('\n\n')+'\n\nСкрин в треды':'';
+}
+async function copy(text,button){try{if(navigator.clipboard&&window.isSecureContext)await navigator.clipboard.writeText(text);else throw Error('fallback');}catch(e){const t=elem('textarea');t.value=text;t.style.position='fixed';t.style.opacity='0';document.body.append(t);t.select();let ok=false;try{ok=document.execCommand('copy');}catch(e){}t.remove();if(!ok){button.textContent='Выдели логины вручную';return;}}const old=button.textContent;button.textContent='✓ Скопировано';setTimeout(()=>button.textContent=old,1200);}
+function fillTable(id,rows){const tbody=$(id);tbody.replaceChildren();for(const r of rows){const tr=elem('tr');for(const v of r)tr.append(elem('td',v));tbody.append(tr);}}
+function run(){const raw=$('paste').value;const res=evaluate(raw,base);$('output').hidden=false;$('notice').textContent=res.total?'Проверено '+res.total+' уникальных логинов.':'Не удалось распознать операторов. Вставь выгрузку с логинами и списками навыков.';const s=$('stats');s.replaceChildren();for(const [v,t] of [[res.total,'В выгрузке'],[res.ok,'Всё корректно'],[res.changes.length,'Нужны изменения'],[res.manual.length,'На ручную проверку']]){const e=elem('div',undefined,'stat');e.append(elem('b',v),elem('span',t));s.append(e);}
+ const cards=$('cards');cards.replaceChildren();for(const dir of Object.keys(LINES)){const h=elem('h2',label(dir),'section');cards.append(h);const g=elem('div',undefined,'grid');for(const action of ['add','remove']){const list=res.changes.filter(x=>x.dir===dir&&x.action===action);const e=elem('div',undefined,'result'),head=elem('div',undefined,'result-head');const push=elem('button','Копировать пуш','push-copy');const message=pushText(list.map(x=>({login:x.login,lines:x.delta})),action);push.disabled=!message;push.onclick=()=>copy(message,push);const actions=elem('div',undefined,'copy-actions');actions.append(push);head.append(elem('strong',(action==='add'?'🟢 Подключить':'🔴 Отключить')+' ('+list.length+')',action==='add'?'green':'red'),actions);e.append(head,elem('pre',list.length?list.map(x=>x.login).join('\n'):'Нет изменений',list.length?'':'muted'));g.append(e);}cards.append(g,elem('p',LINES[dir].join(' · '),'small'));}
+ $('manual').hidden=!res.manual.length;$('manualText').replaceChildren(...res.manual.map(x=>elem('p',x)));fillTable('changes',res.changes.map(r=>[r.login,label(r.dir),r.score.toFixed(2),r.count,r.tag?'✓':'—',r.action==='add'?'Подключить':'Отключить',r.delta.join(', ')]));$('emptyChanges').textContent=res.changes.length?'':'Нет изменений по распознанным данным.';fillTable('all',res.all.map(r=>[r.login,label(r.dir),r.score.toFixed(2),r.count,r.tag?'✓':r.note||'—',r.eligible?'Да':'Нет',r.present.length+'/2']));}
+$('run').onclick=run;$('paste').addEventListener('keydown',e=>{if(e.ctrlKey&&e.key==='Enter'){e.preventDefault();run();}});$('clear').onclick=()=>{$('paste').value='';$('output').hidden=true;$('notice').textContent='';$('paste').focus();};$('load').onclick=()=>$('file').click();$('file').onchange=async e=>{if(e.target.files[0]){$('paste').value=await e.target.files[0].text();run();}e.target.value='';};
+function saveBase(){try{localStorage.setItem(KEY,JSON.stringify({base}));return true;}catch(e){return false;}}
+$('updateBase').onclick=()=>{try{const next=parseBase($('basePaste').value);if(!confirm('Заменить базу на '+Object.keys(next).length+' операторов?'))return;base=next;baseName='Обновлённая база';const saved=saveBase();info();$('baseNotice').textContent='База обновлена.'+(saved?' Сохранена в браузере.':' Не удалось сохранить в браузере; действует до закрытия страницы.');if($('paste').value.trim())run();}catch(e){$('baseNotice').textContent=e.message;}};
+$('resetBase').onclick=()=>{if(!confirm('Вернуть исходную ноябрьскую базу?'))return;base=ORIGINAL;baseName='Ноябрь';try{localStorage.removeItem(KEY);}catch(e){}info();$('baseNotice').textContent='Исходная база восстановлена.';if($('paste').value.trim())run();};
+$('exportBase').onclick=()=>{const t=Object.entries(base).map(([l,b])=>[l,'',b[0],b[2],b[1],b[3]?'TRUE':b[4]||'FALSE'].join('\t')).join('\n');const u=URL.createObjectURL(new Blob(['\ufeff'+t],{type:'text/tab-separated-values;charset=utf-8'}));const a=elem('a');a.href=u;a.download='csat-base.tsv';a.click();setTimeout(()=>URL.revokeObjectURL(u),1000);};
+
+})();
+</script><script>
+(() => {
+  const tabs = [...document.querySelectorAll('.shell-tab')];
+  function select(tab, focus = false) {
+    for (const t of tabs) {
+      const active = t === tab;
+      t.setAttribute('aria-selected', String(active));
+      t.tabIndex = active ? 0 : -1;
+      document.getElementById(t.getAttribute('aria-controls')).hidden = !active;
+    }
+    if (focus) tab.focus();
+  }
+  tabs.forEach((tab, i) => {
+    tab.addEventListener('click', () => select(tab));
+    tab.addEventListener('keydown', e => {
+      let n;
+      if(e.key === 'ArrowRight') n = (i + 1) % tabs.length;
+      else if(e.key === 'ArrowLeft') n = (i + tabs.length - 1) % tabs.length;
+      else if(e.key === 'Home') n = 0;
+      else if(e.key === 'End') n = tabs.length - 1;
+      else return;
+      e.preventDefault(); select(tabs[n], true);
+    });
+  });
+})();
+</script></body></html>

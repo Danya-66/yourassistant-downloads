@@ -397,6 +397,24 @@ code {
 
 .release-list .file-meta { display: block; }
 
+.tools {
+  margin-top: 2.4rem;
+  scroll-margin-top: 1.3rem;
+}
+
+.tools > h2 { margin-bottom: .85rem; }
+
+.tool-card {
+  grid-template-rows: auto 1fr auto;
+  gap: .85rem;
+  padding: clamp(1.15rem, 3vw, 1.5rem);
+}
+
+.tool-card .card-top { gap: .6rem; }
+.tool-card h3 { font-size: clamp(1.06rem, 2.7vw, 1.35rem); line-height: 1.25; }
+.tool-card p { color: var(--muted); font-size: .94rem; }
+.tool-card .card-download { flex-wrap: wrap; gap: .6rem 1rem; }
+
 .install {
   display: grid;
   gap: 1.35rem;
@@ -408,13 +426,13 @@ code {
   scroll-margin-top: 1.3rem;
 }
 
-.install-heading h2 {
-  margin-bottom: .18rem;
+.install-heading h2, .tools > h2 {
   font-size: clamp(1.55rem, 2.65vw, 2.1rem);
   line-height: 1.26;
   letter-spacing: -.045em;
 }
 
+.install-heading h2 { margin-bottom: .18rem; }
 .install-heading p, .install-steps p, .access-note, .update-details p { color: var(--muted); }
 .install-heading p { font-size: .94rem; }
 
@@ -482,7 +500,12 @@ code {
   .intro h1 { letter-spacing: -.055em; }
   .extension-grid, .install-steps { grid-template-columns: 1fr; }
   .product { min-height: 0; }
-  .install { margin-top: 1.5rem; }
+  .install, .tools { margin-top: 1.5rem; }
+}
+
+@media (max-width: 29rem) {
+  .header-content { flex-wrap: wrap; gap: .1rem; padding-top: .55rem; }
+  .header-content nav { flex-basis: 100%; justify-content: space-between; }
 }
 
 @media (max-width: 22rem) {

@@ -1,0 +1,4790 @@
+// ==UserScript==
+// @name         Telemost Message Finder
+// @namespace    yandexops
+// @version      1.5.17
+// @description  Поиск, Direct-рассылка и подготовка упоминаний с общим текстом в черновике Телемоста
+// @match        https://telemost.360.yandex.ru/*
+// @require      https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js
+// @grant        none
+// @run-at       document-start
+// ==/UserScript==
+
+(() => {
+    "use strict";
+
+    // ============================================================
+    // TELEMost Message Finder Direct
+    //
+    // • поиск по логину
+    // • все сообщения за всё время
+    // • обход лимита 100 через after / before
+    // • прямой переход по invite_hash + timestamp
+    // • @GUID -> @Имя Фамилия
+    // • XLSX со всей историей
+    // • лички спокойно игнорируются в поиске
+    // • Direct-рассылка без открытия личек и без DOM-автоматизации
+    // ============================================================
+
+    const SCRIPT_VERSION = "1.5.17";
+    const API_URL =
+        "https://messenger.360.yandex.ru/api/";
+
+    const HEADERS = {
+        accept: "application/json",
+        "x-application-id": "Yamb-web",
+        "x-origin-service-id": "27",
+        "x-version": "5"
+    };
+
+    // Observe only actual Messenger requests. Never guess an account from cookies,
+    // profile names, arbitrary storage values, or another user's search result.
+    let sessionContext = null;
+    let observedAccountKey = "";
+    let observedAccountRevision = 0;
+    const sessionListeners = new Set();
+    function publishSession(context) {
+        sessionContext = context;
+        for (const listener of sessionListeners) listener();
+    }
+    function isMessengerApi(url) {
+        try {
+            const parsed = new URL(url, location.href);
+            return parsed.origin === new URL(API_URL).origin && parsed.pathname === "/api/";
+        } catch { return false; }
+    }
+    function trackAccount(headers) {
+        const uid = headers.get("x-uid");
+        const organizationId = headers.get("x-ya-organization-id");
+        if (!uid || !organizationId) return null;
+        const accountKey = uid + ":" + organizationId;
+        if (accountKey !== observedAccountKey) {
+            observedAccountKey = accountKey; observedAccountRevision++;
+            if (sessionContext) publishSession(null);
+        }
+        return { uid, organizationId, revision: observedAccountRevision };
+    }
+    function observeSession(account, status, body) {
+        if (!account || account.revision !== observedAccountRevision) return;
+        if (status >= 200 && status < 300 && body?.status === "ok") {
+            publishSession({ uid: account.uid, organizationId: account.organizationId });
+        } else if ([401, 403].includes(status)) publishSession(null);
+    }
+    const originalFetch = window.fetch;
+    window.fetch = async function(input, init) {
+        const url = typeof input === "string" || input instanceof URL ? String(input) : input?.url;
+        const tracked = isMessengerApi(url);
+        const headers = tracked ? new Headers(init?.headers ?? input?.headers) : null;
+        const account = tracked ? trackAccount(headers) : null;
+        const response = await originalFetch.apply(this, arguments);
+        if (tracked) {
+            if ([401, 403].includes(response.status)) observeSession(account, response.status, null);
+            // A cloned response leaves the application's body untouched.
+            response.clone().json().then(body => {
+                observeSession(account, response.status, body);
+            }).catch(() => {});
+        }
+        return response;
+    };
+    const xhrMetadata = new WeakMap();
+    const originalOpen = XMLHttpRequest.prototype.open;
+    const originalSetHeader = XMLHttpRequest.prototype.setRequestHeader;
+    const originalSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.open = function(method, url) {
+        const metadata = { tracked: isMessengerApi(url), headers: new Headers() };
+        xhrMetadata.set(this, metadata);
+        this.addEventListener("load", () => {
+            if (xhrMetadata.get(this) !== metadata || !metadata.tracked) return;
+            if ([401, 403].includes(this.status)) observeSession(metadata.account, this.status, null);
+            try {
+                const body = this.responseType === "json" ? this.response : JSON.parse(this.responseText);
+                observeSession(metadata.account, this.status, body);
+            } catch { /* Non-JSON responses cannot establish a session. */ }
+        }, { once: true });
+        return originalOpen.apply(this, arguments);
+    };
+    XMLHttpRequest.prototype.setRequestHeader = function(name, value) {
+        const result = originalSetHeader.apply(this, arguments);
+        const metadata = xhrMetadata.get(this);
+        if (metadata?.tracked && /^(x-uid|x-ya-organization-id)$/i.test(name)) {
+            metadata.headers.set(name, value);
+        }
+        return result;
+    };
+    XMLHttpRequest.prototype.send = function() {
+        const metadata = xhrMetadata.get(this);
+        if (metadata?.tracked) metadata.account = trackAccount(metadata.headers);
+        return originalSend.apply(this, arguments);
+    };
+
+    // BROADCAST_CORE_START -- self-contained logic also exercised by node:test.
+    const Broadcast = (() => {
+        const key = value => String(value ?? "").trim().replace(/^@/, "").toLowerCase();
+        function parseLogins(text) {
+            return [...new Set(String(text).split(/[\s,;]+/).map(key).filter(Boolean))];
+        }
+        function validate(loginsText, message) {
+            const logins = parseLogins(loginsText);
+            if (!logins.length) throw new Error("Введите хотя бы один логин.");
+            if (logins.length > 50) throw new Error("В одной рассылке допускается до 50 уникальных логинов.");
+            if (!String(message).trim()) throw new Error("Введите текст сообщения.");
+            return logins;
+        }
+        function userIdentifiers(data, organizationId) {
+            const identifiers = [data.login, data.username, data.nickname, data.email,
+                ...(Array.isArray(data.emails) ? data.emails : [])].filter(value => typeof value === "string");
+            const inOrganization = entry => entry && (organizationId == null || String(entry.organization_id) === String(organizationId));
+            const employees = [data.employee_info, ...(Array.isArray(data.employees_info) ? data.employees_info : [])];
+            for (const employee of employees) {
+                if (inOrganization(employee) && typeof employee.nickname === "string") identifiers.push(employee.nickname);
+            }
+            for (const contact of Array.isArray(data.contacts) ? data.contacts : []) {
+                if (!inOrganization(contact) || typeof contact.value !== "string") continue;
+                if (contact.type === "email") identifiers.push(contact.value);
+                if (contact.type === "staff") {
+                    try {
+                        const url = new URL(contact.value);
+                        if (url.protocol !== "https:" || url.hostname !== "yandex-team.ru" || url.username || url.password || url.port) continue;
+                        const match = decodeURIComponent(url.pathname).match(/^\/profile\/([^/]+)\/?$/);
+                        if (match) identifiers.push(match[1]);
+                    } catch { /* Malformed Staff links cannot confirm a login. */ }
+                }
+            }
+            return [...new Set(identifiers)];
+        }
+        function exactUser(login, items, organizationId) {
+            const wanted = key(login);
+            const users = items.filter(item => item?.entity === "user" && item?.data?.guid);
+            const matches = new Map();
+            const candidates = new Map();
+            for (const item of users) {
+                const data = item.data;
+                const identifiers = userIdentifiers(data, organizationId);
+                const employees = [data.employee_info, ...(Array.isArray(data.employees_info) ? data.employees_info : [])]
+                    .filter(entry => entry && (organizationId == null || String(entry.organization_id) === String(organizationId)));
+                const routeLogin = employees.find(entry => typeof entry.nickname === "string" && entry.nickname)?.nickname ||
+                    data.nickname || data.login || data.username || login;
+                const candidate = {
+                    guid: String(data.guid), login, routeLogin: String(routeLogin),
+                    name: data.display_name || data.DisplayName || data.public_name || data.PublicName || data.name || data.Name || "Имя не указано",
+                    identifiers: [...new Set(identifiers)]
+                };
+                candidates.set(String(data.guid).toLowerCase(), candidate);
+                if (identifiers.some(value => key(value) === wanted ||
+                    (!wanted.includes("@") && key(value).includes("@") && key(value).split("@")[0] === wanted))) {
+                    matches.set(String(data.guid).toLowerCase(), candidate);
+                }
+            }
+            // A full search page cannot establish uniqueness beyond its limit.
+            if (matches.size === 1 && items.length >= 30) return { login, name: "", status: "unverified", candidates: [...candidates.values()], detail: "Поиск достиг лимита результатов. Уточните запрос или вручную подтвердите нужного сотрудника." };
+            if (matches.size === 1) return { login, ...[...matches.values()][0], status: "ready" };
+            return { login, name: "", status: matches.size > 1 ? "ambiguous" : users.length ? "unverified" : "missing",
+                candidates: [...(matches.size > 1 ? matches : candidates).values()] };
+        }
+        class Controller {
+            constructor({ search, getSession, transport = null, onChange = () => {}, wait = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
+                Object.assign(this, { search, getSession, transport, onChange, wait });
+                this.rows = []; this.running = false; this.checking = false;
+                this.checked = false; this.revision = 0; this.stopRequested = false;
+                this.message = ""; this.account = null; this.notice = "";
+            }
+            invalidate() {
+                this.revision++; this.checked = false;
+                if (this.running) {
+                    // Keep the in-flight queue visible, including actual send results.
+                    this.stopRequested = true;
+                } else {
+                    // Do not leave stale "Готов" rows after editing logins or changing accounts.
+                    this.rows = [];
+                    this.account = null;
+                }
+                this.notice = "Список получателей или аккаунт изменился. Нажмите «Проверить получателей» заново.";
+                this.onChange();
+            }
+            updateMessage(value) {
+                if (this.running || this.checking) return;
+                // Changing only the text must not invalidate verified recipient GUIDs.
+                // The message is previewed from the latest value before explicit send.
+                this.message = String(value ?? "");
+                if (!this.message.trim()) {
+                    this.notice = "Введите текст сообщения. Отправка пока недоступна.";
+                } else if (this.checked && this.sameAccount()) {
+                    this.notice = "Получатели проверены. Текст обновлён — проверьте его и нажмите «Отправить».";
+                } else {
+                    this.notice = "Текст обновлён. Для отправки проверьте получателей.";
+                }
+                this.onChange();
+            }
+            sameAccount() {
+                const current = this.getSession();
+                return !!current && current.uid === this.account?.uid && current.organizationId === this.account?.organizationId;
+            }
+            canSend() {
+                return !!this.transport && this.checked && !this.running && !this.checking &&
+                    this.sameAccount() && !!this.message.trim() && this.rows.some(row => row.status === "ready");
+            }
+            confirmRecipient(index, guid) {
+                if (!this.checked || this.checking || this.running || !this.sameAccount()) return false;
+                const row = this.rows[index];
+                if (!row?.candidates?.length) return false;
+                const candidate = row.candidates.find(item => item.guid === guid);
+                if (guid && !candidate) return false;
+                if (!row.manual && !["unverified", "ambiguous"].includes(row.status)) return false;
+                row.fallbackStatus ??= row.status;
+                if (candidate) {
+                    row.guid = candidate.guid; row.name = candidate.name; row.routeLogin = candidate.routeLogin || row.login;
+                    row.manual = true; row.status = "ready";
+                } else {
+                    delete row.guid; delete row.routeLogin; row.name = ""; row.manual = false; row.status = row.fallbackStatus;
+                }
+                const seen = new Set();
+                for (const recipient of this.rows) {
+                    if (!["ready", "duplicate"].includes(recipient.status)) continue;
+                    const recipientGuid = recipient.guid.toLowerCase();
+                    recipient.status = seen.has(recipientGuid) ? "duplicate" : "ready";
+                    seen.add(recipientGuid);
+                }
+                this.notice = "Выбор обновлён. Готово получателей: " + this.rows.filter(item => item.status === "ready").length + ".";
+                this.onChange(); return true;
+            }
+            async check(loginsText, message) {
+                if (this.running || this.checking) return false;
+                this.checked = false; this.rows = []; this.message = ""; this.account = null;
+                const revision = ++this.revision;
+                let logins;
+                try {
+                    logins = validate(loginsText, message);
+                    const account = this.getSession();
+                    if (!account) throw new Error("Сессия не определена. Откройте чат в Телемосте и повторите проверку; при необходимости обновите страницу.");
+                    this.account = { ...account }; this.message = message;
+                } catch (error) { this.notice = error.message; this.onChange(); return false; }
+                this.checking = true; this.notice = "Проверяю получателей…"; this.onChange();
+                const seenGuids = new Set();
+                let failedFatally = false;
+                try {
+                    for (const login of logins) {
+                        if (revision !== this.revision || !this.sameAccount()) break;
+                        let row;
+                        try { row = exactUser(login, await this.search(login), this.account.organizationId); }
+                        catch (error) {
+                            row = { login, name: "", status: "error", detail: error.message };
+                            if (error.fatal) { failedFatally = true; this.notice = error.message; this.rows.push(row); break; }
+                        }
+                        if (revision !== this.revision || !this.sameAccount()) break;
+                        if (row.status === "ready") {
+                            const guid = row.guid.toLowerCase();
+                            if (seenGuids.has(guid)) row.status = "duplicate";
+                            seenGuids.add(guid);
+                        }
+                        this.rows.push(row); this.onChange();
+                    }
+                    this.checked = !failedFatally && revision === this.revision && this.sameAccount() && this.rows.length === logins.length;
+                    if (this.checked) this.notice = "Проверка завершена. Готово получателей: " + this.rows.filter(row => row.status === "ready").length + ".";
+                    else if (!this.sameAccount()) this.notice = "Аккаунт изменился или сессия завершилась. Проверьте получателей заново.";
+                } finally { this.checking = false; this.onChange(); }
+                return this.checked;
+            }
+            stop() { this.stopRequested = true; this.notice = "Останавливаю после текущего запроса…"; this.onChange(); }
+            async send() {
+                if (!this.canSend()) return false;
+                this.running = true; this.stopRequested = false; this.notice = "Отправляю…"; this.onChange();
+                const queue = this.rows.filter(row => row.status === "ready");
+                let preflightOk = false;
+                try {
+                    // Inspect compatibility BEFORE marking the first recipient as failed.
+                    if (typeof this.transport.preflight === "function") {
+                        try {
+                            await this.transport.preflight();
+                        } catch (error) {
+                            this.notice = "Рассылка не начиналась: " + error.message;
+                            return false;
+                        }
+                    }
+                    preflightOk = true;
+                    for (let i = 0; i < queue.length; i++) {
+                        if (this.stopRequested || !this.sameAccount()) break;
+                        const row = queue[i]; row.status = "sending"; this.onChange();
+                        try {
+                            const result = await this.transport.send(row, this.message, { ...this.account });
+                            if (result?.confirmed !== true) {
+                                row.status = "unknown"; row.detail = "Нет подтверждения отправки. Проверьте личный чат перед повторной рассылкой.";
+                                this.stopRequested = true;
+                            } else row.status = "sent";
+                        } catch (error) {
+                            row.status = error.definite === true ? "failed" : "unknown";
+                            row.detail = error.message;
+                            if (error.fatal || row.status === "unknown") this.stopRequested = true;
+                        }
+                        this.onChange();
+                        if (!this.stopRequested && i < queue.length - 1) await this.wait(2000);
+                    }
+                    const sent = queue.filter(row => row.status === "sent").length;
+                    const failed = queue.filter(row => row.status === "failed").length;
+                    const unknown = queue.filter(row => row.status === "unknown").length;
+                    if (failed || unknown) {
+                        this.notice = `Рассылка с ошибками: отправлено ${sent}, не отправлено ${failed}, результат неизвестен ${unknown}. ` +
+                            "Скопируйте диагностику перед повторной попыткой.";
+                    } else if (this.stopRequested || !this.sameAccount()) {
+                        this.notice = `Рассылка остановлена. Отправлено: ${sent}.`;
+                    } else {
+                        this.notice = `Рассылка завершена. Отправлено: ${sent}.`;
+                    }
+                } finally {
+                    this.running = false;
+                    if (preflightOk) this.checked = false;
+                    this.onChange();
+                }
+                return true;
+            }
+        }
+        return { parseLogins, validate, exactUser, Controller };
+    })();
+    // BROADCAST_CORE_END
+
+    const IDS = {
+        launcher: "__tmf_launcher_v12",
+        frame: "__tmf_frame_v12"
+    };
+
+    const mentionCache =
+        new Map();
+
+    // ============================================================
+    // DIRECT BROADCAST TRANSPORT v1.5
+    // ============================================================
+    // Использует тот же внутренний pipeline, что и обычная отправка Telemost:
+    // Redux -> native message builder -> context/service/custom payload -> WebSocket.
+    // Никаких кликов, открытия личек, вставки текста или ручной сборки пакетов.
+
+    const DirectBroadcast = (() => {
+        let runtimePromise = null;
+
+        const fail = (message, { definite = true, fatal = false, cause = null } = {}) => {
+            const error = new Error(message);
+            error.definite = definite;
+            error.fatal = fatal;
+            if (cause) error.cause = cause;
+            return error;
+        };
+
+        // A technical failure report never contains recipients, messages or account IDs.
+        // Keep all raw exceptions inside this closure, exposing only sanitized summaries.
+        let lastSendFailure = null;
+        let lastDeliveryStatus = "not_attempted";
+
+        function redactTechnicalText(value, secrets = []) {
+            let output = String(value ?? "");
+            for (const secret of secrets) {
+                if (!secret || typeof secret !== "string") continue;
+                output = output.split(secret).join("[redacted]");
+            }
+            return output
+                .replace(/https?:\/\/[^\s'"<>]+/gi, "[url]")
+                .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, "[guid]")
+                .replace(/[\w.+-]+@[\w.-]+\.[a-z]{2,}/gi, "[email]")
+                .replace(/@[\w.-]+/g, "@[login]")
+                .replace(/\b\d{5,}\b/g, "[id]")
+                .replace(/\b(?:bearer|token|authorization|secret)\s*[:=]\s*\S+/gi, "[credential]")
+                .slice(0, 350);
+        }
+
+        function errorSummary(error, secrets = []) {
+            const value = error && typeof error === "object" ? error : { message: String(error) };
+            const summary = {
+                type: redactTechnicalText(value.name || typeof error, secrets),
+                message: redactTechnicalText(value.message || String(error), secrets)
+            };
+            if (typeof value.code === "string" || typeof value.code === "number") {
+                summary.code = redactTechnicalText(value.code, secrets);
+            }
+            if (value.cause && value.cause !== value) {
+                summary.cause = {
+                    type: redactTechnicalText(value.cause?.name || typeof value.cause, secrets),
+                    message: redactTechnicalText(value.cause?.message || String(value.cause), secrets)
+                };
+            }
+            return summary;
+        }
+
+        function markFailure(stage, error, secrets = [], context = {}) {
+            lastSendFailure = {
+                stage,
+                ...context,
+                error: errorSummary(error, secrets),
+                delivery: lastDeliveryStatus
+            };
+        }
+
+        function webpackRequire() {
+            const webpackKey = Object.keys(window).find(
+                key => key.startsWith("webpackChunk") && Array.isArray(window[key])
+            );
+            if (!webpackKey) throw fail("Не найден runtime Telemost. Обновите страницу и повторите.", { fatal: true });
+
+            let req = null;
+            window[webpackKey].push([
+                ["tmf_direct_" + Date.now() + "_" + Math.random().toString(36).slice(2)],
+                {},
+                r => { req = r; }
+            ]);
+            if (!req) throw fail("Не удалось подключиться к runtime Telemost.", { fatal: true });
+            return req;
+        }
+
+        function findRegistry(req) {
+            try {
+                const known = req(2527)?.Z;
+                if (known?.createPrivateChat && known?.request) return known;
+            } catch {}
+
+            for (const [moduleId, factory] of Object.entries(req.m || {})) {
+                let source = "";
+                try { source = String(factory); } catch { continue; }
+                if (!source.includes("create_private_chat")) continue;
+                try {
+                    const exp = req(moduleId);
+                    const values = exp && typeof exp === "object" ? Object.values(exp) : [exp];
+                    const found = values.find(value => value?.createPrivateChat && value?.request);
+                    if (found) return found;
+                } catch {}
+            }
+            return null;
+        }
+
+        // Compatibility resolver: modern Telemost bundles move modules between
+        // webpack IDs and lazy chunks. Do not assume old IDs or only loaded exports.
+        const isStore = value => !!value && typeof value.dispatch === "function" &&
+            typeof value.getState === "function";
+        // Telemost can have several independent Redux stores on the same page.
+        // Merely finding dispatch/getState once selected an unrelated base Redux
+        // store (state had only 3 keys, no chats, no thunk middleware).
+        // Both ensureByNickname and sendHelper require the *messenger* store.
+        const isChatStore = value => {
+            if (!isStore(value)) return false;
+            try {
+                const state = value.getState();
+                return !!state && typeof state === "object" &&
+                    !!state.chats && typeof state.chats === "object" &&
+                    !Array.isArray(state.chats);
+            } catch { return false; }
+        };
+        // This is a side-effect-free thunk: no dispatch, API request, or state
+        // change inside the function. It detects an ordinary Redux store before
+        // a real outgoing message is attempted.
+        function hasThunkMiddleware(store) {
+            if (!isChatStore(store)) return false;
+            const marker = {};
+            let invoked = false;
+            try {
+                const result = store.dispatch(() => { invoked = true; return marker; });
+                return invoked && result === marker;
+            } catch { return false; }
+        }
+        const isMessenger = value => !!value && typeof value.sendMessage === "function" &&
+            (typeof value.buildMessagePayload === "function" || !!value.transport);
+
+        function exportValues(exports) {
+            const out = [exports];
+            if (!exports || (typeof exports !== "object" && typeof exports !== "function")) return out;
+            try {
+                for (const value of Object.values(exports)) {
+                    out.push(value);
+                    if (value && typeof value === "object") {
+                        // One additional export namespace layer (e.g. default).
+                        for (const child of Object.values(value)) out.push(child);
+                    }
+                }
+            } catch { /* Some module export proxies are not enumerable. */ }
+            return out;
+        }
+
+        function fromLoaded(req, predicate) {
+            for (const [id, module] of Object.entries(req.c || {})) {
+                try {
+                    for (const value of exportValues(module?.exports)) {
+                        if (predicate(value)) return { value, id, source: "loaded" };
+                    }
+                } catch {}
+            }
+            return null;
+        }
+
+        // Only initialize modules whose factory contains relevant method names;
+        // never eagerly require all of Telemost's modules.
+        function fromMatchingFactories(req, predicate, requiredTokens, cap = 100) {
+            let probed = 0;
+            for (const [id, factory] of Object.entries(req.m || {})) {
+                if (req.c?.[id] || typeof factory !== "function") continue;
+                let source = "";
+                try { source = Function.prototype.toString.call(factory); } catch { continue; }
+                if (!requiredTokens.every(token => source.includes(token))) continue;
+                if (++probed > cap) break;
+                try {
+                    const exp = req(id);
+                    for (const value of exportValues(exp)) {
+                        if (predicate(value)) return { value, id, source: "factory" };
+                    }
+                } catch { /* A chunk may need to be loaded first. */ }
+            }
+            return null;
+        }
+
+        function findMessenger(req, details) {
+            try {
+                const known = req(61681)?.bC;
+                if (isMessenger(known)) {
+                    details.messenger = "legacy:61681";
+                    return known;
+                }
+            } catch {}
+            const found = fromLoaded(req, isMessenger) ||
+                fromMatchingFactories(req, isMessenger, ["sendMessage", "buildMessagePayload"]) ||
+                fromMatchingFactories(req, isMessenger, ["sendMessage", "transport"]);
+            if (found) details.messenger = found.source + ":" + found.id;
+            return found?.value || null;
+        }
+
+        function findStoreInReact(stats = {}) {
+            // Read-only inspection of React fibers/context. Modern React may expose
+            // the Redux store through a Provider or a context dependency, even
+            // when webpackRequire.c is not public.
+            if (typeof document === "undefined") return null;
+            const seenNodes = new Set();
+            const roots = [];
+            const addNode = node => {
+                if (!node || seenNodes.has(node)) return;
+                seenNodes.add(node);
+                try {
+                    for (const key of Object.getOwnPropertyNames(node)) {
+                        if (/^__react(?:Container|Fiber|InternalInstance)\$/.test(key)) {
+                            const value = node[key];
+                            if (value) roots.push(value.current || value);
+                        }
+                    }
+                } catch {}
+            };
+
+            // Prefer application roots to avoid a limit being consumed by
+            // unrelated DOM nodes or by our own popup iframe.
+            for (const selector of ["#root", "#app", "#__next", "[data-reactroot]", "body", "html"]) {
+                try { document.querySelectorAll(selector).forEach(addNode); } catch {}
+            }
+            let visitedDom = 0;
+            const seenTreeNodes = new Set();
+            const inspectTree = root => {
+                const nodes = [root];
+                while (nodes.length && visitedDom < 12000) {
+                    const node = nodes.pop();
+                    if (!node || seenTreeNodes.has(node)) continue;
+                    seenTreeNodes.add(node);
+                    addNode(node);
+                    visitedDom++;
+                    try {
+                        if (node.shadowRoot) nodes.push(node.shadowRoot);
+                        if (node.children) for (const child of node.children) nodes.push(child);
+                    } catch {}
+                }
+            };
+            try { inspectTree(document.documentElement); } catch {}
+            stats.domVisited = visitedDom;
+            // Developer tools (when installed) may expose roots even if DOM
+            // fiber keys have moved. Never install or replace their hook.
+            try {
+                const hook = window.__REACT_DEVTOOLS_GLOBAL_HOOK__;
+                if (hook?.renderers && typeof hook.getFiberRoots === "function") {
+                    for (const id of hook.renderers.keys()) {
+                        for (const root of hook.getFiberRoots(id) || []) {
+                            if (root?.current) roots.push(root.current);
+                        }
+                    }
+                }
+            } catch {}
+
+            stats.reactRoots = roots.length;
+
+            function checkObject(candidate) {
+                if (!candidate || (typeof candidate !== "object" && typeof candidate !== "function")) return null;
+                try {
+                    if (isStore(candidate)) return candidate;
+                    if (isStore(candidate.store)) return candidate.store;
+                    if (isStore(candidate.value?.store)) return candidate.value.store;
+                    if (isStore(candidate.context?.store)) return candidate.context.store;
+                } catch {}
+                return null;
+            }
+            const seen = new Set();
+            const seenStores = new Set();
+            const stack = roots;
+            let checkedFibers = 0;
+            let genericStores = 0;
+            let chatStores = 0;
+            while (stack.length && checkedFibers < 60000) {
+                const fiber = stack.pop();
+                if (!fiber || seen.has(fiber)) continue;
+                seen.add(fiber);
+                checkedFibers++;
+                try {
+                    const props = fiber.memoizedProps;
+                    const pending = fiber.pendingProps;
+                    const state = fiber.memoizedState;
+                    const typeContext = fiber.type?._context;
+                    const dependencies = fiber.dependencies;
+                    const options = [props, pending, state, fiber.stateNode,
+                        props?.value, pending?.value,
+                        typeContext?._currentValue, typeContext?._currentValue2,
+                        fiber.type?._currentValue, fiber.type?._currentValue2];
+                    // React hooks store state in a linked list of Hook objects.
+                    let hookState = state;
+                    for (let k = 0; k < 12 && hookState; k++, hookState = hookState.next) {
+                        options.push(hookState.memoizedState, hookState.baseState);
+                    }
+                    let dep = dependencies?.firstContext;
+                    for (let k = 0; k < 12 && dep; k++, dep = dep.next) {
+                        options.push(dep.memoizedValue, dep.context?._currentValue, dep.context?._currentValue2);
+                    }
+                    for (const option of options) {
+                        const found = checkObject(option);
+                        if (!found || seenStores.has(found)) continue;
+                        seenStores.add(found);
+                        genericStores++;
+                        if (!isChatStore(found)) continue;
+                        chatStores++;
+                        // Do not keep the first Redux store just because it is
+                        // attached to a React Context/Provider.
+                        if (!hasThunkMiddleware(found)) continue;
+                        stats.fibersVisited = checkedFibers;
+                        stats.storeFound = true;
+                        stats.genericStores = genericStores;
+                        stats.chatStores = chatStores;
+                        stats.thunkCapableStoreFound = true;
+                        return found;
+                    }
+                    if (fiber.child) stack.push(fiber.child);
+                    if (fiber.sibling) stack.push(fiber.sibling);
+                    if (fiber.alternate && checkedFibers < 10000) stack.push(fiber.alternate);
+                } catch {}
+            }
+            stats.fibersVisited = checkedFibers;
+            stats.storeFound = false;
+            stats.genericStores = genericStores;
+            stats.chatStores = chatStores;
+            stats.thunkCapableStoreFound = false;
+            return null;
+        }
+
+        function findStore(req, details, stats = {}) {
+            stats.cacheExposed = !!req.c;
+            stats.cacheSize = Object.keys(req.c || {}).length;
+            try {
+                const getter = req(89111)?.b;
+                const store = typeof getter === "function" ? getter() : null;
+                if (hasThunkMiddleware(store)) {
+                    details.store = "legacy:89111";
+                    return store;
+                }
+            } catch {}
+            const loaded = fromLoaded(req, hasThunkMiddleware);
+            if (loaded) {
+                details.store = loaded.source + ":" + loaded.id;
+                return loaded.value;
+            }
+            const reactStats = {};
+            const reactStore = findStoreInReact(reactStats);
+            stats.react = reactStats;
+            if (reactStore) {
+                details.store = "react-context";
+                return reactStore;
+            }
+            // Stores are commonly instantiated in a configureStore/createStore
+            // factory that does NOT itself mention both dispatch and getState.
+            // Probe only likely factories; never require the whole application.
+            const patterns = [
+                ["getState", "dispatch"],
+                ["configureStore"],
+                ["createStore"],
+                ["getStore"],
+                ["persistStore"]
+            ];
+            stats.factoryPatterns = [];
+            for (const tokens of patterns) {
+                let candidateCount = 0;
+                for (const factory of Object.values(req.m || {})) {
+                    try {
+                        if (tokens.every(token => Function.prototype.toString.call(factory).includes(token))) candidateCount++;
+                    } catch {}
+                }
+                stats.factoryPatterns.push({ pattern: tokens.join("+"), candidates: candidateCount });
+                const found = fromMatchingFactories(req, hasThunkMiddleware, tokens, 110);
+                if (found) {
+                    details.store = found.source + ":" + found.id;
+                    return found.value;
+                }
+            }
+            return null;
+        }
+
+        function findSendHelper(req) {
+            try {
+                const known = req(28382)?.$C;
+                if (typeof known === "function") return known;
+            } catch {}
+
+            for (const [moduleId, factory] of Object.entries(req.m || {})) {
+                let source = "";
+                try { source = String(factory); } catch { continue; }
+                if (!source.includes("submitInlineSuggest") || !source.includes("callback_data")) continue;
+                try {
+                    const exp = req(moduleId);
+                    for (const value of Object.values(exp || {})) {
+                        if (typeof value !== "function") continue;
+                        const fnSource = Function.prototype.toString.call(value);
+                        if (fnSource.includes("callback_data") && fnSource.includes("createTimestamp")) return value;
+                    }
+                } catch {}
+            }
+            return null;
+        }
+
+        function findEnsureByNickname(req) {
+            for (const [moduleId, factory] of Object.entries(req.m || {})) {
+                let factorySource = "";
+                try { factorySource = String(factory); } catch { continue; }
+                if (!factorySource.includes("getUserByNickname") ||
+                    !factorySource.includes("singleChatMode") ||
+                    !factorySource.includes("createPrivateChat")) continue;
+
+                let exp;
+                try { exp = req(moduleId); } catch { continue; }
+                if (!exp || typeof exp !== "object") continue;
+
+                for (const value of Object.values(exp)) {
+                    if (typeof value !== "function") continue;
+                    let source = "";
+                    try { source = Function.prototype.toString.call(value); } catch {}
+                    if (source.includes("getUserByNickname") && source.includes("routeNickname")) return value;
+                }
+            }
+            return null;
+        }
+
+        let lastDiagnostic = null;
+        async function buildRuntime() {
+            const details = {
+                version: SCRIPT_VERSION,
+                found: {},
+                sources: {},
+                moduleCount: 0,
+                loadedCount: 0,
+                storeScan: {},
+                result: "unknown"
+            };
+            let req;
+            try {
+                req = webpackRequire();
+                details.moduleCount = Object.keys(req.m || {}).length;
+                details.loadedCount = Object.keys(req.c || {}).length;
+                const registry = findRegistry(req);
+                const messenger = findMessenger(req, details.sources);
+                const store = findStore(req, details.sources, details.storeScan);
+                const sendHelper = findSendHelper(req);
+                const ensureByNickname = findEnsureByNickname(req);
+                if (store) {
+                    try {
+                        const state = store.getState();
+                        details.storeShape = {
+                            stateIsObject: !!state && typeof state === "object",
+                            hasChatsKey: !!state && Object.prototype.hasOwnProperty.call(state, "chats"),
+                            chatsIsObject: !!state?.chats && typeof state.chats === "object",
+                            topLevelKeyCount: state && typeof state === "object" ? Object.keys(state).length : 0
+                        };
+                    } catch (error) {
+                        details.storeShape = { stateReadFailed: error?.name || "Error" };
+                    }
+                }
+                details.found = {
+                    registry: !!registry,
+                    messenger: !!messenger,
+                    store: !!store,
+                    sendHelper: !!sendHelper,
+                    ensureByNickname: !!ensureByNickname
+                };
+                const missing = Object.entries(details.found).filter(([, found]) => !found).map(([name]) => name);
+                if (missing.length) {
+                    details.result = "incompatible";
+                    throw fail(
+                        missing.includes("store")
+                            ? "Telemost: не найдено Redux-хранилище чатов с поддержкой thunk. " +
+                              "Отправка заблокирована, чтобы исключить ошибочный dispatch. Откройте диагностику."
+                            : "Telemost: не удалось подключить " + missing.join(", ") +
+                              ". Сообщения не отправлялись. Откройте диагностику.",
+                        { fatal: true }
+                    );
+                }
+                // Both a chat state and a functional thunk dispatcher are needed.
+                details.storeShape.thunkSupported = true;
+                details.result = "ready_not_tested";
+                return { req, registry, messenger, store, sendHelper, ensureByNickname };
+            } catch (error) {
+                if (details.result === "unknown") details.result = "runtime_missing";
+                details.error = error.message;
+                throw error;
+            } finally {
+                lastDiagnostic = details;
+            }
+        }
+
+        function runtime() {
+            if (!runtimePromise) {
+                runtimePromise = buildRuntime().catch(error => {
+                    runtimePromise = null;
+                    throw error;
+                });
+            }
+            return runtimePromise;
+        }
+
+        function chatIdOf(result) {
+            return result?.chat?.chat_id || result?.chat?.chatId ||
+                result?.chat_id || result?.chatId || result?.id || null;
+        }
+
+        async function waitForChat(store, chatId, timeoutMs = 5000) {
+            const deadline = Date.now() + timeoutMs;
+            while (Date.now() < deadline) {
+                const chat = store.getState()?.chats?.[chatId];
+                if (chat) return chat;
+                await new Promise(resolve => setTimeout(resolve, 100));
+            }
+            return null;
+        }
+
+        async function ensureChat(native, row) {
+            const routeLogin = String(row.routeLogin || row.login || "").replace(/^@/, "").trim();
+            if (!routeLogin) throw fail("У получателя нет логина для создания личного чата.", { fatal: true });
+            const privateFields = [row.login, row.routeLogin, routeLogin, sessionContext?.uid, sessionContext?.organizationId];
+            const stateSnapshot = () => {
+                try {
+                    const state = native.store.getState();
+                    return {
+                        hasChatsKey: !!state && Object.prototype.hasOwnProperty.call(state, "chats"),
+                        chatsIsObject: !!state?.chats && typeof state.chats === "object"
+                    };
+                } catch { return { stateAccessible: false }; }
+            };
+
+            // Separate action creation from dispatch: the old implementation hid
+            // both exceptions behind the same generic message.
+            let action;
+            try {
+                action = native.ensureByNickname(routeLogin);
+            } catch (error) {
+                markFailure("ensureByNickname.call", error, privateFields, { state: stateSnapshot() });
+                throw fail("Сбой при создании действия подготовки личного чата. Сообщение не отправлялось. Скопируйте диагностику.",
+                    { cause: error, fatal: true });
+            }
+            const actionType = typeof action;
+            try {
+                const result = await Promise.resolve(native.store.dispatch(action));
+                // Redux Toolkit thunks sometimes resolve to a rejected action
+                // instead of rejecting a Promise. Never treat it as success.
+                if (result?.meta?.requestStatus === "rejected" ||
+                    (typeof result?.type === "string" && result.type.endsWith("/rejected"))) {
+                    const cause = result.error || { name: "RejectedAction", message: "Redux action was rejected" };
+                    markFailure("ensureByNickname.rejected", cause, privateFields,
+                        { actionType, state: stateSnapshot() });
+                    throw fail("Telemost отклонил подготовку личного чата. Сообщение не отправлялось. Скопируйте диагностику.",
+                        { cause, fatal: true });
+                }
+            } catch (error) {
+                if (lastSendFailure?.stage === "ensureByNickname.rejected") throw error;
+                markFailure("store.dispatch(ensureByNickname)", error, privateFields,
+                    { actionType, state: stateSnapshot() });
+                throw fail("Сбой Redux при подготовке личного чата. Сообщение не отправлялось. Скопируйте диагностику.",
+                    { cause: error, fatal: true });
+            }
+
+            let privateResult;
+            try {
+                privateResult = await native.registry.createPrivateChat(row.guid);
+            } catch (error) {
+                markFailure("registry.createPrivateChat", error, privateFields,
+                    { actionType, state: stateSnapshot() });
+                throw fail("Не удалось получить личный чат. Сообщение не отправлялось. Скопируйте диагностику.",
+                    { cause: error, fatal: true });
+            }
+
+            const chatId = chatIdOf(privateResult);
+            if (!chatId) {
+                markFailure("registry.chatIdMissing", new Error("createPrivateChat returned no chatId"), privateFields,
+                    { actionType, responseKind: typeof privateResult });
+                throw fail("Telemost не вернул chatId. Сообщение не отправлялось. Скопируйте диагностику.",
+                    { fatal: true });
+            }
+
+            const stateChat = await waitForChat(native.store, chatId);
+            if (!stateChat) {
+                markFailure("store.chatNotFound", new Error("Chat absent from Redux state"), privateFields,
+                    { actionType, state: stateSnapshot() });
+                throw fail("Личный чат создан, но не появился в состоянии Телемоста. Сообщение не отправлялось. Скопируйте диагностику.",
+                    { fatal: true });
+            }
+            return chatId;
+        }
+
+        async function nativeSend(native, chatId, message) {
+            const originalSendMessage = native.messenger.sendMessage;
+            let hooked = false;
+            let targetSeen = false;
+            let ackTimer = null;
+            let resolveAck;
+            let rejectAck;
+            const ack = new Promise((resolve, reject) => {
+                resolveAck = resolve;
+                rejectAck = reject;
+            });
+
+            const hook = function(...args) {
+                const model = args?.[0];
+                const isTarget = model?.chatId === chatId &&
+                    model?.data?.text?.message_text === message;
+
+                let result;
+                try {
+                    result = originalSendMessage.apply(this, args);
+                } catch (error) {
+                    if (isTarget) {
+                        targetSeen = true;
+                        rejectAck(error);
+                    }
+                    throw error;
+                }
+
+                if (isTarget) {
+                    targetSeen = true;
+                    Promise.resolve(result).then(resolveAck, rejectAck);
+                }
+                return result;
+            };
+
+            native.messenger.sendMessage = hook;
+            hooked = true;
+
+            try {
+                native.store.dispatch(native.sendHelper(chatId, {
+                    title: message,
+                    callbackData: undefined
+                }));
+
+                const timeout = new Promise((_, reject) => {
+                    ackTimer = setTimeout(() => reject(fail(
+                        targetSeen
+                            ? "Telemost не подтвердил отправку за 15 секунд. Рассылка остановлена, чтобы не создать дубль."
+                            : "Штатный pipeline Telemost не дошёл до отправки за 15 секунд. Рассылка остановлена.",
+                        { definite: false, fatal: true }
+                    )), 15000);
+                });
+                const response = await Promise.race([ack, timeout]);
+
+                if (!response?.messageInfo) {
+                    throw fail("Telemost вернул ответ без server ACK. Рассылка остановлена, чтобы не создать дубль.", {
+                        definite: false,
+                        fatal: true
+                    });
+                }
+                return response;
+            } catch (error) {
+                if (error?.definite !== undefined) throw error;
+                throw fail(
+                    "Telemost отклонил или не подтвердил сообщение. Рассылка остановлена, чтобы не создать дубль.",
+                    { definite: false, fatal: true, cause: error }
+                );
+            } finally {
+                if (ackTimer !== null) clearTimeout(ackTimer);
+                if (hooked && native.messenger.sendMessage === hook) {
+                    native.messenger.sendMessage = originalSendMessage;
+                }
+            }
+        }
+
+        return {
+            preflight: async () => { await runtime(); return true; },
+            diagnostic: async () => {
+                try { await runtime(); } catch {}
+                return { ...lastDiagnostic, lastDeliveryStatus, lastSendFailure };
+            },
+            async send(row, message, account) {
+                if (!sessionContext || sessionContext.uid !== account.uid ||
+                    sessionContext.organizationId !== account.organizationId) {
+                    throw fail("Сессия Telemost изменилась. Проверьте получателей заново.", {
+                        definite: true,
+                        fatal: true
+                    });
+                }
+                if (!row?.guid) throw fail("У получателя @" + row?.login + " нет подтверждённого GUID.");
+
+                lastSendFailure = null;
+                lastDeliveryStatus = "not_attempted";
+                const native = await runtime();
+                const chatId = await ensureChat(native, row);
+
+                // Проверяем сессию ещё раз непосредственно перед отправкой.
+                if (!sessionContext || sessionContext.uid !== account.uid ||
+                    sessionContext.organizationId !== account.organizationId) {
+                    throw fail("Сессия Telemost изменилась перед отправкой. Сообщение не отправлялось.", {
+                        definite: true,
+                        fatal: true
+                    });
+                }
+
+                let response;
+                try {
+                    lastDeliveryStatus = "attempted_unconfirmed";
+                    response = await nativeSend(native, chatId, String(message));
+                    lastDeliveryStatus = "server_confirmed";
+                } catch (error) {
+                    markFailure("nativeSend", error,
+                        [row.login, row.routeLogin, message, sessionContext?.uid, sessionContext?.organizationId]);
+                    throw error;
+                }
+                return {
+                    confirmed: true,
+                    seqno: response?.messageInfo?.seqno,
+                    timestamp: response?.messageInfo?.timestamp
+                };
+            }
+        };
+    })();
+
+    const DirectBroadcastTransport = DirectBroadcast;
+
+    // ============================================================
+    // COMMON
+    // ============================================================
+
+    const sleep = ms =>
+        new Promise(resolve =>
+            setTimeout(resolve, ms)
+        );
+
+    function normalize(value) {
+        return String(value || "")
+            .replace(/\s+/g, " ")
+            .trim()
+            .toLowerCase();
+    }
+
+    function escapeRegExp(value) {
+        return String(value)
+            .replace(
+                /[.*+?^${}()|[\]\\]/g,
+                "\\$&"
+            );
+    }
+
+    function chunks(array, size) {
+        const result = [];
+
+        for (
+            let i = 0;
+            i < array.length;
+            i += size
+        ) {
+            result.push(
+                array.slice(
+                    i,
+                    i + size
+                )
+            );
+        }
+
+        return result;
+    }
+
+    // ============================================================
+    // API
+    // ============================================================
+
+    async function api(
+        method,
+        params
+    ) {
+        if (!sessionContext) {
+            throw new Error("Сессия не определена. Откройте чат в Телемосте или обновите страницу и повторите.");
+        }
+        const form =
+            new FormData();
+
+        form.append(
+            "request",
+            JSON.stringify({
+                method,
+                params
+            })
+        );
+
+        const response =
+            await fetch(
+                API_URL,
+                {
+                    method: "POST",
+
+                    credentials:
+                        "include",
+
+                    headers: {
+                        ...HEADERS,
+                        "x-uid": sessionContext.uid,
+                        "x-ya-organization-id": sessionContext.organizationId
+                    },
+
+                    body:
+                        form
+                }
+            );
+
+        let json;
+
+        try {
+            json =
+                await response.json();
+        } catch {
+            const error = new Error(`Некорректный ответ API (${response.status})`);
+            error.fatal = [401, 403, 429].includes(response.status);
+            if ([401, 403].includes(response.status)) publishSession(null);
+            throw error;
+        }
+
+        if (
+            !response.ok ||
+            json?.status !== "ok"
+        ) {
+            const error = new Error(
+                json?.data?.message ||
+                json?.data?.text ||
+                `Ошибка API (${response.status})`
+            );
+            error.fatal = [401, 403, 429].includes(response.status) || /unauthorized|forbidden|rate.?limit|too.?many|auth.?required/i.test(String(json?.data?.code || json?.data?.error || ""));
+            if ([401, 403].includes(response.status)) publishSession(null);
+            throw error;
+        }
+
+        return json;
+    }
+
+    // ============================================================
+    // CURRENT CHAT
+    // ============================================================
+
+    function getChatIdFromUrl() {
+        const match =
+            location.pathname.match(
+                /\/(?:@\/)?chats\/([^/?#]+)/
+            );
+
+        if (!match) {
+            return null;
+        }
+
+        try {
+            return decodeURIComponent(
+                match[1]
+            );
+        } catch {
+            return match[1];
+        }
+    }
+
+    async function resolveCurrentChat() {
+        const chatId =
+            getChatIdFromUrl();
+
+        if (!chatId) {
+            return null;
+        }
+
+        const response =
+            await api(
+                "get_chats_info",
+                {
+                    chat_ids: [
+                        chatId
+                    ]
+                }
+            );
+
+        const chat =
+            response?.data?.chats?.[0];
+
+        if (!chat) {
+            return null;
+        }
+
+        /*
+         * Для нашей задачи нужен именно групповой чат
+         * с invite_hash.
+         *
+         * Личка может существовать как chat,
+         * но deep-link /join#hash/timestamp
+         * нам нужен именно групповой.
+         */
+        if (!chat.invite_hash) {
+            return null;
+        }
+
+        let createdMs = null;
+
+        if (
+            Number.isFinite(
+                Number(
+                    chat.create_timestamp
+                )
+            )
+        ) {
+            createdMs =
+                Number(
+                    chat.create_timestamp
+                );
+
+            // seconds -> ms
+            if (
+                createdMs <
+                10_000_000_000
+            ) {
+                createdMs *= 1000;
+            }
+        }
+
+        return {
+            id:
+                String(
+                    chat.chat_id ||
+                    chatId
+                ),
+
+            title:
+                chat.name ||
+                chat.title ||
+                "Групповой чат",
+
+            inviteHash:
+                String(
+                    chat.invite_hash
+                ),
+
+            createTimestampMs:
+                createdMs,
+
+            raw:
+                chat
+        };
+    }
+
+    // ============================================================
+    // USER SEARCH
+    // ============================================================
+
+    function getName(value) {
+        const data =
+            value?.data ??
+            value ??
+            {};
+
+        return (
+            data.display_name ??
+            data.DisplayName ??
+            data.public_name ??
+            data.PublicName ??
+            data.name ??
+            data.Name ??
+            ""
+        );
+    }
+
+    function collectStrings(
+        value,
+        depth = 0,
+        result = []
+    ) {
+        if (
+            value == null ||
+            depth > 5
+        ) {
+            return result;
+        }
+
+        if (
+            typeof value ===
+            "string"
+        ) {
+            result.push(value);
+            return result;
+        }
+
+        if (
+            typeof value !==
+            "object"
+        ) {
+            return result;
+        }
+
+        if (
+            Array.isArray(value)
+        ) {
+            for (
+                const child
+                of value
+            ) {
+                collectStrings(
+                    child,
+                    depth + 1,
+                    result
+                );
+            }
+
+            return result;
+        }
+
+        for (
+            const child
+            of Object.values(value)
+        ) {
+            collectStrings(
+                child,
+                depth + 1,
+                result
+            );
+        }
+
+        return result;
+    }
+
+    function scoreUser(
+        item,
+        login
+    ) {
+        const wanted =
+            normalize(login);
+
+        const data =
+            item?.data || {};
+
+        let score = 0;
+
+        const directFields = [
+            data.login,
+            data.username,
+            data.nickname,
+            data.public_name,
+            data.display_name
+        ]
+            .filter(
+                value =>
+                    typeof value ===
+                    "string"
+            )
+            .map(normalize);
+
+        for (
+            const value
+            of directFields
+        ) {
+            if (
+                value === wanted
+            ) {
+                score =
+                    Math.max(
+                        score,
+                        1000
+                    );
+            }
+
+            if (
+                value.startsWith(
+                    wanted
+                )
+            ) {
+                score =
+                    Math.max(
+                        score,
+                        400
+                    );
+            }
+        }
+
+        const strings =
+            collectStrings(data)
+                .map(normalize);
+
+        for (
+            const value
+            of strings
+        ) {
+            if (
+                value === wanted
+            ) {
+                score =
+                    Math.max(
+                        score,
+                        900
+                    );
+            }
+
+            if (
+                value.startsWith(
+                    `${wanted}@`
+                )
+            ) {
+                score =
+                    Math.max(
+                        score,
+                        850
+                    );
+            }
+
+            if (
+                value.includes(
+                    wanted
+                )
+            ) {
+                score =
+                    Math.max(
+                        score,
+                        100
+                    );
+            }
+        }
+
+        return score;
+    }
+
+    async function resolveUser(login) {
+        const clean =
+            String(login || "")
+                .trim()
+                .replace(/^@/, "");
+
+        if (!clean) {
+            return null;
+        }
+
+        const response =
+            await api(
+                "search",
+                {
+                    query:
+                        clean,
+
+                    entities: [
+                        "users_and_chats"
+                    ],
+
+                    limit:
+                        30
+                }
+            );
+
+        const users =
+            (
+                response
+                    ?.data
+                    ?.users_and_chats
+                    ?.items ||
+                []
+            )
+                .filter(
+                    item =>
+                        item?.entity ===
+                        "user" &&
+                        item?.data?.guid
+                );
+
+        if (!users.length) {
+            return null;
+        }
+
+        users.sort(
+            (a, b) =>
+                scoreUser(
+                    b,
+                    clean
+                ) -
+                scoreUser(
+                    a,
+                    clean
+                )
+        );
+
+        const selected =
+            users[0];
+
+        return {
+            guid:
+                String(
+                    selected.data.guid
+                ),
+
+            name:
+                getName(
+                    selected
+                ) ||
+                clean,
+
+            login:
+                clean,
+
+            raw:
+                selected
+        };
+    }
+
+    // ============================================================
+    // MESSAGE DATA
+    // ============================================================
+
+    function getTimestamp(item) {
+        return String(
+            item
+                ?.data
+                ?.ServerMessageInfo
+                ?.Timestamp
+            ??
+            item
+                ?.data
+                ?.server_message_info
+                ?.timestamp
+            ??
+            item?.timestamp
+            ??
+            ""
+        );
+    }
+
+    function getMessageId(item) {
+        const server =
+            item
+                ?.data
+                ?.ServerMessageInfo
+            ||
+            {};
+
+        return String(
+            server.MessageId
+            ??
+            server.message_id
+            ??
+            server.Id
+            ??
+            server.id
+            ??
+            item?.id
+            ??
+            ""
+        );
+    }
+
+    function getAuthorGuid(item) {
+        return String(
+            item
+                ?.data
+                ?.ServerMessageInfo
+                ?.From
+                ?.Guid
+            ??
+            ""
+        );
+    }
+
+    function collectTextFallback(
+        node,
+        result = [],
+        depth = 0
+    ) {
+        if (
+            node == null ||
+            depth > 12
+        ) {
+            return result;
+        }
+
+        if (
+            typeof node !==
+            "object"
+        ) {
+            return result;
+        }
+
+        if (
+            Array.isArray(node)
+        ) {
+            for (
+                const child
+                of node
+            ) {
+                collectTextFallback(
+                    child,
+                    result,
+                    depth + 1
+                );
+            }
+
+            return result;
+        }
+
+        for (
+            const [
+                key,
+                value
+            ]
+            of Object.entries(node)
+        ) {
+            if (
+                typeof value ===
+                "string"
+            ) {
+                if (
+                    /^(MessageText|message_text|text|Text|caption|Caption|url|Url)$/i
+                        .test(key)
+                    &&
+                    value.trim()
+                ) {
+                    result.push(
+                        value.trim()
+                    );
+                }
+            } else if (
+                value &&
+                typeof value ===
+                "object"
+            ) {
+                collectTextFallback(
+                    value,
+                    result,
+                    depth + 1
+                );
+            }
+        }
+
+        return result;
+    }
+
+    function getRawText(item) {
+        const data =
+            item?.data || {};
+
+        const preferred = [
+            data
+                ?.ClientMessage
+                ?.Plain
+                ?.Text
+                ?.MessageText,
+
+            data
+                ?.ClientMessage
+                ?.Plain
+                ?.Text,
+
+            data
+                ?.ClientMessage
+                ?.MessageText,
+
+            data?.MessageText,
+
+            data?.message_text,
+
+            data?.text
+        ];
+
+        for (
+            const value
+            of preferred
+        ) {
+            if (
+                typeof value ===
+                    "string"
+                &&
+                value.trim()
+            ) {
+                return value.trim();
+            }
+        }
+
+        const parts =
+            collectTextFallback(
+                data?.ClientMessage ??
+                data
+            );
+
+        const unique =
+            [];
+
+        const seen =
+            new Set();
+
+        for (
+            const part
+            of parts
+        ) {
+            const normalized =
+                part.trim();
+
+            if (
+                !normalized ||
+                seen.has(
+                    normalized
+                )
+            ) {
+                continue;
+            }
+
+            seen.add(
+                normalized
+            );
+
+            unique.push(
+                normalized
+            );
+        }
+
+        return unique.join(
+            "\n"
+        );
+    }
+
+    function timestampToMs(
+        timestamp
+    ) {
+        let value =
+            Number(timestamp);
+
+        if (
+            !Number.isFinite(
+                value
+            )
+        ) {
+            return NaN;
+        }
+
+        // Telemost:
+        // 1791298825894025
+        // microseconds
+        if (
+            value > 1e14
+        ) {
+            value /= 1000;
+        } else if (
+            value < 1e11
+        ) {
+            value *= 1000;
+        }
+
+        return value;
+    }
+
+    function formatDate(
+        timestamp
+    ) {
+        const ms =
+            timestampToMs(
+                timestamp
+            );
+
+        if (
+            !Number.isFinite(
+                ms
+            )
+        ) {
+            return "";
+        }
+
+        const date =
+            new Date(ms);
+
+        if (
+            Number.isNaN(
+                date.getTime()
+            )
+        ) {
+            return "";
+        }
+
+        return date
+            .toLocaleString(
+                "ru-RU"
+            );
+    }
+
+    function messageKey(item) {
+        const messageId =
+            getMessageId(item);
+
+        if (messageId) {
+            return (
+                "id:" +
+                messageId
+            );
+        }
+
+        return [
+            "ts",
+            getTimestamp(item),
+            getAuthorGuid(item),
+            getRawText(item)
+        ].join("|");
+    }
+
+    // ============================================================
+    // SERVER SEARCH
+    // ============================================================
+
+    async function searchMessages(
+        chatId,
+        senderGuid,
+        after = null,
+        before = null
+    ) {
+        const filter = {
+            sender:
+                senderGuid
+        };
+
+        if (after) {
+            filter.after =
+                after;
+        }
+
+        if (before) {
+            filter.before =
+                before;
+        }
+
+        const response =
+            await api(
+                "search",
+                {
+                    query:
+                        "",
+
+                    limit:
+                        100,
+
+                    entities: [
+                        "messages"
+                    ],
+
+                    chat_id:
+                        chatId,
+
+                    messages_filter:
+                        filter
+                }
+            );
+
+        const block =
+            response
+                ?.data
+                ?.messages
+            ||
+            {};
+
+        return {
+            items:
+                block.items ||
+                [],
+
+            total:
+                Number(
+                    block.total ||
+                    0
+                )
+        };
+    }
+
+    // ============================================================
+    // ALL MESSAGES — NO 100 LIMIT
+    // ============================================================
+
+    async function collectAllMessages(
+        chat,
+        user,
+        onProgress
+    ) {
+        const first =
+            await searchMessages(
+                chat.id,
+                user.guid
+            );
+
+        const expectedTotal =
+            first.total;
+
+        const collected =
+            new Map();
+
+        let requestCount =
+            1;
+
+        let truncatedWindows =
+            0;
+
+        function addItems(items) {
+            for (
+                const item
+                of items
+            ) {
+                collected.set(
+                    messageKey(item),
+                    item
+                );
+            }
+        }
+
+        addItems(
+            first.items
+        );
+
+        onProgress?.({
+            expectedTotal,
+            collected:
+                collected.size,
+            requests:
+                requestCount
+        });
+
+        // Всё уже влезло
+        if (
+            expectedTotal <= 100 &&
+            first.items.length >=
+                expectedTotal
+        ) {
+            return {
+                items:
+                    [...collected.values()],
+
+                total:
+                    expectedTotal,
+
+                requests:
+                    requestCount,
+
+                complete:
+                    true
+            };
+        }
+
+        /*
+         * Стартуем от времени создания чата.
+         * Если оно по какой-то причине странное —
+         * используем 2000 год.
+         */
+        const fallbackStart =
+            new Date(
+                "2000-01-01T00:00:00.000Z"
+            ).getTime();
+
+        let startMs =
+            chat.createTimestampMs;
+
+        if (
+            !Number.isFinite(
+                startMs
+            ) ||
+            startMs <
+                fallbackStart ||
+            startMs >
+                Date.now() +
+                86400000
+        ) {
+            startMs =
+                fallbackStart;
+        } else {
+            // запас до создания
+            startMs -=
+                24 *
+                60 *
+                60 *
+                1000;
+        }
+
+        const endMs =
+            Date.now() +
+            24 *
+            60 *
+            60 *
+            1000;
+
+        async function walk(
+            fromMs,
+            toMs,
+            depth = 0
+        ) {
+            requestCount++;
+
+            const after =
+                new Date(
+                    fromMs
+                ).toISOString();
+
+            const before =
+                new Date(
+                    toMs
+                ).toISOString();
+
+            const result =
+                await searchMessages(
+                    chat.id,
+                    user.guid,
+                    after,
+                    before
+                );
+
+            /*
+             * Если сервер говорит, что окно целиком
+             * умещается в полученную пачку —
+             * сохраняем всё.
+             */
+            const completeWindow =
+                (
+                    result.total <= 100
+                    &&
+                    result.items.length >=
+                        result.total
+                )
+                ||
+                (
+                    result.items.length <
+                        100
+                    &&
+                    result.total <=
+                        result.items.length
+                );
+
+            if (
+                completeWindow
+            ) {
+                addItems(
+                    result.items
+                );
+
+                onProgress?.({
+                    expectedTotal,
+                    collected:
+                        collected.size,
+                    requests:
+                        requestCount
+                });
+
+                return;
+            }
+
+            /*
+             * Защита от патологического диапазона.
+             */
+            const span =
+                toMs -
+                fromMs;
+
+            if (
+                depth >= 40 ||
+                span <= 1000
+            ) {
+                truncatedWindows++;
+
+                addItems(
+                    result.items
+                );
+
+                console.warn(
+                    "TMF: не удалось дальше разделить временное окно",
+                    {
+                        after,
+                        before,
+                        total:
+                            result.total,
+                        loaded:
+                            result.items.length
+                    }
+                );
+
+                return;
+            }
+
+            const middle =
+                Math.floor(
+                    fromMs +
+                    span / 2
+                );
+
+            /*
+             * Перекрываем границу на 2 ms.
+             * Дубли потом удалит Map.
+             */
+            await walk(
+                fromMs,
+                middle + 2,
+                depth + 1
+            );
+
+            await sleep(40);
+
+            await walk(
+                middle - 2,
+                toMs,
+                depth + 1
+            );
+        }
+
+        /*
+         * Первый unbounded-запрос нужен для total.
+         * При >100 потом уже собираем полную историю
+         * диапазонами.
+         */
+        await walk(
+            startMs,
+            endMs
+        );
+
+        const items =
+            [...collected.values()];
+
+        items.sort(
+            (a, b) =>
+                Number(
+                    getTimestamp(a)
+                )
+                -
+                Number(
+                    getTimestamp(b)
+                )
+        );
+
+        const complete =
+            truncatedWindows === 0
+            &&
+            (
+                expectedTotal === 0 ||
+                items.length >=
+                    expectedTotal
+            );
+
+        return {
+            items,
+            total:
+                expectedTotal,
+            requests:
+                requestCount,
+            complete
+        };
+    }
+
+    // ============================================================
+    // MENTIONS
+    // ============================================================
+
+    const GUID_RE =
+        /@([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/gi;
+
+    function extractMentionGuids(
+        text
+    ) {
+        const result =
+            new Set();
+
+        for (
+            const match
+            of String(
+                text || ""
+            ).matchAll(GUID_RE)
+        ) {
+            result.add(
+                match[1]
+                    .toLowerCase()
+            );
+        }
+
+        return [
+            ...result
+        ];
+    }
+
+    async function resolveMentionGuids(
+        guids
+    ) {
+        const missing = [
+            ...new Set(
+                guids
+                    .map(
+                        guid =>
+                            guid.toLowerCase()
+                    )
+                    .filter(
+                        guid =>
+                            !mentionCache
+                                .has(guid)
+                    )
+            )
+        ];
+
+        if (!missing.length) {
+            return;
+        }
+
+        for (
+            const part
+            of chunks(
+                missing,
+                100
+            )
+        ) {
+            try {
+                const response =
+                    await api(
+                        "get_users_data",
+                        {
+                            guids:
+                                part
+                        }
+                    );
+
+                const users =
+                    response
+                        ?.data
+                        ?.users
+                    ||
+                    [];
+
+                for (
+                    const user
+                    of users
+                ) {
+                    const guid =
+                        String(
+                            user.guid ??
+                            user.Guid ??
+                            ""
+                        )
+                            .toLowerCase();
+
+                    if (!guid) {
+                        continue;
+                    }
+
+                    mentionCache.set(
+                        guid,
+                        getName(user)
+                        ||
+                        guid
+                    );
+                }
+            } catch (
+                error
+            ) {
+                console.warn(
+                    "TMF: get_users_data",
+                    error
+                );
+            }
+
+            await sleep(30);
+        }
+
+        for (
+            const guid
+            of missing
+        ) {
+            if (
+                !mentionCache
+                    .has(guid)
+            ) {
+                mentionCache.set(
+                    guid,
+                    guid
+                );
+            }
+        }
+    }
+
+    function replaceMentions(
+        text
+    ) {
+        return String(
+            text || ""
+        ).replace(
+            GUID_RE,
+            (
+                full,
+                guid
+            ) => {
+                const name =
+                    mentionCache.get(
+                        guid.toLowerCase()
+                    );
+
+                return (
+                    "@" +
+                    (
+                        name ||
+                        guid
+                    )
+                );
+            }
+        );
+    }
+
+    // ============================================================
+    // DIRECT MESSAGE LINK
+    // ============================================================
+
+    function makeMessageUrl(
+        chat,
+        timestamp
+    ) {
+        return (
+            "https://telemost.360.yandex.ru/join#"
+            +
+            chat.inviteHash
+            +
+            "/"
+            +
+            timestamp
+        );
+    }
+
+    function jumpToMessage(
+        chat,
+        message
+    ) {
+        if (
+            !chat?.inviteHash
+        ) {
+            throw new Error(
+                "У чата нет invite_hash"
+            );
+        }
+
+        if (
+            !message?.timestamp
+        ) {
+            throw new Error(
+                "У сообщения нет timestamp"
+            );
+        }
+
+        location.assign(
+            makeMessageUrl(
+                chat,
+                message.timestamp
+            )
+        );
+    }
+
+    // ============================================================
+    // XLSX
+    // ============================================================
+
+    function exportXlsx(
+        chat,
+        user,
+        messages
+    ) {
+        if (
+            typeof XLSX ===
+            "undefined"
+        ) {
+            throw new Error(
+                "Библиотека XLSX не загрузилась"
+            );
+        }
+
+        const rows =
+            messages.map(
+                (
+                    message,
+                    index
+                ) => ({
+                    "№":
+                        index + 1,
+
+                    "Дата и время":
+                        formatDate(
+                            message.timestamp
+                        ),
+
+                    "Автор":
+                        user.name,
+
+                    "Логин":
+                        user.login,
+
+                    "Сообщение":
+                        message.text,
+
+                    "Упоминания":
+                        message.mentions
+                            .join(", "),
+
+                    "Timestamp":
+                        message.timestamp,
+
+                    "Ссылка":
+                        "Открыть сообщение"
+                })
+            );
+
+        const sheet =
+            XLSX.utils
+                .json_to_sheet(
+                    rows
+                );
+
+        sheet["!cols"] = [
+            { wch: 7 },
+            { wch: 22 },
+            { wch: 28 },
+            { wch: 22 },
+            { wch: 85 },
+            { wch: 45 },
+            { wch: 22 },
+            { wch: 24 }
+        ];
+
+        if (rows.length) {
+            sheet[
+                "!autofilter"
+            ] = {
+                ref:
+                    `A1:H${rows.length + 1}`
+            };
+        }
+
+        /*
+         * Настоящие кликабельные ссылки
+         * в Excel.
+         */
+        messages.forEach(
+            (
+                message,
+                index
+            ) => {
+                const cell =
+                    `H${index + 2}`;
+
+                if (
+                    sheet[cell]
+                ) {
+                    sheet[cell].l = {
+                        Target:
+                            makeMessageUrl(
+                                chat,
+                                message.timestamp
+                            ),
+
+                        Tooltip:
+                            "Открыть сообщение в Telemost"
+                    };
+                }
+            }
+        );
+
+        const workbook =
+            XLSX.utils
+                .book_new();
+
+        XLSX.utils
+            .book_append_sheet(
+                workbook,
+                sheet,
+                "Сообщения"
+            );
+
+        // Информация отдельно
+        const infoRows = [
+            {
+                Параметр:
+                    "Чат",
+
+                Значение:
+                    chat.title
+            },
+
+            {
+                Параметр:
+                    "Chat ID",
+
+                Значение:
+                    chat.id
+            },
+
+            {
+                Параметр:
+                    "Invite hash",
+
+                Значение:
+                    chat.inviteHash
+            },
+
+            {
+                Параметр:
+                    "Сотрудник",
+
+                Значение:
+                    user.name
+            },
+
+            {
+                Параметр:
+                    "Логин",
+
+                Значение:
+                    user.login
+            },
+
+            {
+                Параметр:
+                    "GUID",
+
+                Значение:
+                    user.guid
+            },
+
+            {
+                Параметр:
+                    "Количество сообщений",
+
+                Значение:
+                    messages.length
+            },
+
+            {
+                Параметр:
+                    "Дата выгрузки",
+
+                Значение:
+                    new Date()
+                        .toLocaleString(
+                            "ru-RU"
+                        )
+            }
+        ];
+
+        const infoSheet =
+            XLSX.utils
+                .json_to_sheet(
+                    infoRows
+                );
+
+        infoSheet[
+            "!cols"
+        ] = [
+            { wch: 25 },
+            { wch: 70 }
+        ];
+
+        XLSX.utils
+            .book_append_sheet(
+                workbook,
+                infoSheet,
+                "Информация"
+            );
+
+        const safeChat =
+            chat.title
+                .replace(
+                    /[\\/:*?"<>|]+/g,
+                    "_"
+                )
+                .slice(
+                    0,
+                    60
+                );
+
+        const safeLogin =
+            user.login
+                .replace(
+                    /[^\w.-]+/g,
+                    "_"
+                );
+
+        const date =
+            new Date()
+                .toISOString()
+                .slice(
+                    0,
+                    10
+                );
+
+        XLSX.writeFile(
+            workbook,
+            `${safeChat}_${safeLogin}_${date}.xlsx`
+        );
+    }
+
+    // ============================================================
+    // LAUNCHER
+    // ============================================================
+
+    // Единственная точка переключения окна. Лупа и стрелка занимают
+    // одну и ту же область, а содержимое iframe при закрытии сохраняется.
+    function setFinderOpen(open) {
+        const frame = document.getElementById(IDS.frame);
+        const launcher = document.getElementById(IDS.launcher);
+        if (!frame || !launcher) return;
+
+        frame.style.display = open ? "block" : "none";
+        launcher.textContent = open ? "❯" : "🔎";
+        launcher.title = open ? "Свернуть Telemost Finder" : "Открыть Telemost Finder";
+        launcher.setAttribute("aria-label", launcher.title);
+        launcher.setAttribute("aria-expanded", String(open));
+
+        if (open && frame.dataset.mentionsRunning !== 'true') {
+            setTimeout(() => {
+                // Во время вставки панель можно открыть без потери фокуса редактора.
+                if (frame.style.display !== "block" || frame.dataset.mentionsRunning === 'true') return;
+                frame.contentWindow?.focus();
+                frame.contentDocument?.querySelector("#login")?.focus();
+            }, 30);
+        }
+    }
+
+    function createLauncher() {
+        document
+            .getElementById(
+                IDS.launcher
+            )
+            ?.remove();
+
+        const button =
+            document
+                .createElement(
+                    "button"
+                );
+
+        button.id =
+            IDS.launcher;
+
+        button.textContent =
+            "🔎";
+
+        button.title =
+            "Открыть Telemost Finder";
+        button.setAttribute("aria-label", button.title);
+        button.setAttribute("aria-expanded", "false");
+
+        button.style.cssText = `
+            position:fixed!important;
+
+            right:0!important;
+            top:35%!important;
+
+            width:38px!important;
+            height:64px!important;
+
+            display:flex!important;
+            align-items:center!important;
+            justify-content:center!important;
+            padding:0!important;
+            line-height:1!important;
+
+            border:0!important;
+
+            border-radius:
+                12px 0 0 12px!important;
+
+            background:
+                #26d88b!important;
+
+            color:
+                #08251a!important;
+
+            font-size:
+                18px!important;
+
+            cursor:
+                pointer!important;
+
+            z-index:
+                2147483647!important;
+
+            box-shadow:
+                0 6px 22px
+                rgba(0,0,0,.35)!important;
+
+            pointer-events:
+                auto!important;
+        `;
+
+        document.body
+            .appendChild(
+                button
+            );
+
+        // Opening/closing the progress panel must not move the composer caret.
+        button.addEventListener("mousedown", event => {
+            if (document.getElementById(IDS.frame)?.dataset.mentionsRunning === 'true') event.preventDefault();
+        });
+        button.addEventListener("click", () => {
+            const frame = document.getElementById(IDS.frame);
+            if (!frame) return;
+            setFinderOpen(frame.style.display !== "block");
+        });
+    }
+
+    // ============================================================
+    // IFRAME
+    // ============================================================
+
+    function createFrame() {
+        document
+            .getElementById(
+                IDS.frame
+            )
+            ?.remove();
+
+        const frame =
+            document
+                .createElement(
+                    "iframe"
+                );
+
+        frame.id =
+            IDS.frame;
+
+        frame.style.cssText = `
+            position:fixed!important;
+
+            top:14px!important;
+            right:46px!important;
+
+            width:min(540px, calc(100vw - 60px))!important;
+            height:
+                calc(100vh - 28px)!important;
+
+            border:
+                1px solid
+                #44464f!important;
+
+            border-radius:
+                16px!important;
+
+            background:
+                #23252b!important;
+
+            box-shadow:
+                0 20px 60px
+                rgba(0,0,0,.55)!important;
+
+            z-index:
+                2147483646!important;
+
+            display:none;
+
+            pointer-events:
+                auto!important;
+        `;
+
+        document.body
+            .appendChild(
+                frame
+            );
+
+        const doc =
+            frame.contentDocument;
+
+        doc.open();
+
+        doc.write(`
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+
+<style>
+* {
+    box-sizing:border-box;
+}
+
+html,
+body {
+    margin:0;
+    width:100%;
+    height:100%;
+}
+
+body {
+    background:#23252b;
+    color:#f4f4f5;
+
+    font-family:
+        -apple-system,
+        BlinkMacSystemFont,
+        "Segoe UI",
+        Arial,
+        sans-serif;
+
+    overflow:hidden;
+}
+
+button,
+input {
+    font:inherit;
+}
+
+#app {
+    height:100%;
+    display:flex;
+    flex-direction:column;
+}
+
+.header {
+    padding:16px;
+
+    border-bottom:
+        1px solid #3a3d46;
+}
+
+.top {
+    display:flex;
+    justify-content:
+        space-between;
+    align-items:center;
+}
+
+.title {
+    font-size:18px;
+    font-weight:700;
+}
+
+.version {
+    margin-left:7px;
+
+    color:#777e8b;
+
+    font-size:11px;
+    font-weight:500;
+}
+
+#close {
+    width:34px;
+    height:34px;
+
+    border:0;
+    border-radius:10px;
+
+    background:#3b3e47;
+    color:white;
+
+    cursor:pointer;
+    font-size:20px;
+}
+
+#chat {
+    margin-top:8px;
+
+    font-size:12px;
+    color:#aaaeb8;
+}
+
+.search {
+    display:flex;
+    gap:8px;
+
+    margin-top:14px;
+}
+
+#login {
+    flex:1;
+    min-width:0;
+
+    padding:
+        11px 12px;
+
+    border:
+        1px solid #4c4f59;
+
+    border-radius:10px;
+
+    background:#30323a;
+    color:white;
+
+    outline:none;
+}
+
+#login:focus {
+    border-color:#26d88b;
+}
+
+#search {
+    padding:
+        0 18px;
+
+    border:0;
+    border-radius:10px;
+
+    background:#26d88b;
+    color:#08251a;
+
+    font-weight:700;
+
+    cursor:pointer;
+}
+
+#search:disabled {
+    opacity:.55;
+    cursor:default;
+}
+
+#status {
+    margin-top:10px;
+
+    min-height:18px;
+
+    color:#aaaeb8;
+
+    font-size:13px;
+    line-height:1.4;
+}
+
+#progress {
+    display:none;
+
+    margin-top:8px;
+
+    height:5px;
+
+    border-radius:999px;
+
+    background:#3a3d46;
+
+    overflow:hidden;
+}
+
+#progressBar {
+    width:0%;
+    height:100%;
+
+    background:#26d88b;
+
+    transition:
+        width .15s ease;
+}
+
+#export {
+    display:none;
+
+    width:100%;
+
+    margin-top:10px;
+    padding:9px 12px;
+
+    border:
+        1px solid #39775f;
+
+    border-radius:10px;
+
+    background:#285e49;
+    color:white;
+
+    cursor:pointer;
+    font-weight:600;
+}
+
+#results {
+    flex:1;
+
+    overflow-y:auto;
+
+    padding:12px;
+}
+
+.message {
+    position:relative;
+
+    padding:11px 12px;
+
+    margin-bottom:8px;
+
+    background:#30323a;
+
+    border:
+        1px solid #3e4149;
+
+    border-radius:11px;
+
+    cursor:pointer;
+
+    transition:
+        background .12s ease,
+        border-color .12s ease,
+        transform .08s ease;
+}
+
+.message:hover {
+    background:#363942;
+
+    border-color:
+        #26d88b;
+}
+
+.message:active {
+    transform:
+        scale(.995);
+}
+
+.date {
+    margin-bottom:6px;
+
+    color:#9095a0;
+
+    font-size:11px;
+}
+
+.text {
+    white-space:
+        pre-wrap;
+
+    overflow-wrap:
+        anywhere;
+
+    font-size:13px;
+
+    line-height:1.45;
+}
+
+.jump {
+    margin-top:8px;
+
+    color:#26d88b;
+
+    font-size:11px;
+
+    opacity:.85;
+}
+
+.empty {
+    padding:
+        40px 20px;
+
+    text-align:center;
+
+    color:#9297a2;
+
+    line-height:1.5;
+}
+
+.error {
+    padding:13px;
+
+    border-radius:10px;
+
+    background:#3e292e;
+
+    color:#ff999f;
+}
+
+.warning {
+    padding:10px 12px;
+
+    margin-bottom:10px;
+
+    border-radius:10px;
+
+    background:#403821;
+
+    color:#e8cf7a;
+
+    font-size:12px;
+}
+[hidden] { display:none!important; }
+.tabs { display:flex; gap:8px; margin-top:14px; }
+.tabs button, :is(#broadcast,#mentions) button {
+    padding:10px 12px; border:1px solid #4c4f59; border-radius:10px;
+    background:#30323a; color:#f4f4f5; cursor:pointer; font:inherit;
+}
+.tabs button[aria-selected="true"], #bc-check, #bc-send { border-color:#26d88b; }
+:is(#broadcast,#mentions) button:disabled { opacity:.5; cursor:default; }
+:is(#broadcast,#mentions) { flex:1; min-height:0; overflow:auto; padding:16px; }
+:is(#broadcast,#mentions) label { display:block; margin:14px 0 6px; font-size:13px; }
+:is(#broadcast,#mentions) textarea {
+    width:100%; min-height:100px; resize:vertical; padding:10px;
+    background:#30323a; color:white; border:1px solid #4c4f59;
+    border-radius:10px; font:inherit; line-height:1.45;
+}
+:is(#broadcast,#mentions) textarea:focus { outline:2px solid #26d88b; }
+.bc-actions { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0; }
+#bc-account, #bc-status { font-size:13px; line-height:1.5; overflow-wrap:anywhere; }
+#bc-preview { white-space:pre-wrap; overflow-wrap:anywhere; background:#30323a; padding:10px; border-radius:10px; }
+#bc-table { width:100%; border-collapse:collapse; font-size:12px; margin-top:12px; }
+#bc-table th, #bc-table td { text-align:left; vertical-align:top; padding:8px 4px; border-bottom:1px solid #44464f; overflow-wrap:anywhere; }
+#bc-table th:nth-child(1) { width:25%; }
+#bc-table th:nth-child(2) { width:30%; }
+#bc-table select { width:100%; min-width:0; font:inherit; padding:6px; background:#30323a; color:white; border:1px solid #777e8b; border-radius:6px; }
+#bc-table .candidate-hint { color:#aaaeb8; margin-top:5px; font-size:11px; }
+#bc-progress { width:100%; accent-color:#26d88b; margin-top:12px; }
+#mt-macros { margin-top:20px; border:1px solid #4c4f59; border-radius:10px; }
+#mt-macros > summary { cursor:pointer; padding:10px 12px; }
+#mt-macros[open] > summary { border-bottom:1px solid #4c4f59; }
+#mt-macro-controls { min-inline-size:0; border:0; padding:12px; margin:0; }
+#mt-macro-list { list-style:none; display:grid; gap:8px; padding:0; margin:0 0 12px; }
+#mt-macro-list:empty { margin:0; }
+#mt-macro-list li { display:grid; grid-template-columns:minmax(0, 1fr) auto; align-items:start; gap:8px; }
+#mt-macro-list .mt-macro-phrase { text-align:left; white-space:pre-wrap; overflow-wrap:anywhere; }
+#mt-macro-empty, #mt-macro-status { font-size:12px; color:#b8bbc4; }
+#mt-macro-empty { margin:0 0 12px; }
+#mt-macro-status { margin:8px 0 0; }
+#mt-macro-status:empty { display:none; }
+</style>
+</head>
+
+<body>
+
+<div id="app">
+
+    <div class="header">
+
+        <div class="top">
+
+            <div class="title">
+                Telemost Finder
+                <span class="version">
+                    v${SCRIPT_VERSION}
+                </span>
+            </div>
+
+            <button id="close">
+                ×
+            </button>
+
+        </div>
+
+        <div class="tabs" role="tablist" aria-label="Инструменты">
+            <button id="tab-search" role="tab" aria-selected="true" aria-controls="results">Поиск</button>
+            <button id="tab-broadcast" role="tab" aria-selected="false" aria-controls="broadcast">Рассылка</button>
+            <button id="tab-mentions" role="tab" aria-selected="false" aria-controls="mentions">Упоминания</button>
+        </div>
+        <div id="search-controls">
+        <div id="chat">
+            Открой групповой чат
+        </div>
+
+        <div class="search">
+
+            <input
+                id="login"
+                type="text"
+                autocomplete="off"
+                placeholder="Логин сотрудника"
+            >
+
+            <button id="search">
+                Найти
+            </button>
+
+        </div>
+
+        <div id="status"></div>
+
+        <div id="progress">
+            <div id="progressBar"></div>
+        </div>
+
+        <button id="export">
+            ↓ Выгрузить в Excel
+        </button>
+        </div>
+    </div>
+
+    <div id="results">
+
+        <div class="empty">
+            Открой нужный групповой чат,<br>
+            введи логин и нажми «Найти».
+        </div>
+
+    </div>
+
+    <section id="mentions" role="tabpanel" aria-labelledby="tab-mentions" hidden>
+        <p class="hint">Открой нужный чат. Упоминания будут добавлены в конец текущего черновика, по возможности в столбик. Ненайденные сотрудники будут пропущены. Перед вставкой панель свернётся. Сообщение отправляешь сам.</p>
+        <label for="mt-logins">Логины или скопированный список из отчёта — до 50</label>
+        <textarea id="mt-logins" autocomplete="off" spellcheck="false" placeholder="login1&#10;login2&#10;login3&#10;&#10;Можно вставить весь скопированный список с показателями"></textarea>
+        <div id="mt-preview" role="status" aria-live="polite" hidden style="font-size:12px;line-height:1.45;white-space:pre-wrap;overflow-wrap:anywhere;max-height:130px;overflow:auto;margin-top:7px"></div>
+        <label for="mt-message">Текст после упоминаний — через пустую строку</label>
+        <textarea id="mt-message" placeholder="По возможности вернись, пожалуйста, с перерыва 🙏"></textarea>
+        <div class="bc-actions"><button id="mt-start" type="button">Вставить в черновик</button><button id="mt-stop" type="button" disabled>Остановить</button></div>
+        <p id="mt-status" role="status" aria-live="polite" style="white-space:pre-wrap;overflow-wrap:anywhere">Вставь логины и текст. Во время работы не переключай чат и не редактируй его поле сообщения.</p>
+        <details id="mt-macros">
+            <summary>Часто используемые</summary>
+            <fieldset id="mt-macro-controls" aria-label="Шаблоны текста после упоминаний">
+                <ul id="mt-macro-list"></ul>
+                <p id="mt-macro-empty">Сохранённых фраз пока нет.</p>
+                <button id="mt-macro-add" type="button">Сохранить текст из поля</button>
+                <p id="mt-macro-status" role="status" aria-live="polite"></p>
+            </fieldset>
+        </details>
+    </section>
+
+    <section id="broadcast" role="tabpanel" aria-labelledby="tab-broadcast" hidden>
+        <div id="bc-account"></div>
+        <label for="bc-logins">Логины — до 50 уникальных получателей</label>
+        <textarea id="bc-logins" autocomplete="off" spellcheck="false" placeholder="login1&#10;login2&#10;login3"></textarea>
+        <label for="bc-message">Сообщение для всех получателей</label>
+        <textarea id="bc-message" placeholder="Введите текст сообщения"></textarea>
+        <div class="bc-actions">
+            <button id="bc-check">Проверить получателей</button>
+            <button id="bc-send" disabled>Отправить 0 получателям</button>
+            <button id="bc-stop" disabled>Остановить</button>
+            <button id="bc-diagnose" type="button">Диагностика отправки</button>
+        </div>
+        <div id="bc-status" role="status" aria-live="polite">Введите логины и сообщение, затем проверьте получателей.</div>
+        <div id="bc-diagnostic-wrap" hidden>
+            <label for="bc-diagnostic">Диагностика (без UID, логинов и текста сообщений)</label>
+            <textarea id="bc-diagnostic" readonly spellcheck="false" style="min-height:130px;font-family:monospace;font-size:12px"></textarea>
+            <button id="bc-copy-diagnostic" type="button">Скопировать диагностику</button>
+        </div>
+        <progress id="bc-progress" value="0" max="1" hidden></progress>
+        <div id="bc-summary"></div>
+        <div id="bc-preview" hidden></div>
+        <table id="bc-table" hidden>
+            <thead><tr><th>Логин</th><th>Сотрудник</th><th>Результат</th></tr></thead>
+            <tbody id="bc-rows"></tbody>
+        </table>
+    </section>
+
+</div>
+
+</body>
+</html>
+        `);
+
+        doc.close();
+
+        wireFrame(
+            frame,
+            doc
+        );
+    }
+
+    // ============================================================
+    // FRAME LOGIC
+    // ============================================================
+
+    // MENTIONS_START: only builds a draft; never sends messages.
+    // MENTION_INPUT_PARSER_START: pure parser, tested separately from Telemost UI/API.
+    const MentionLoginParser = (() => {
+        const loginPattern = /^[a-z0-9][a-z0-9._-]{0,79}$/i;
+        const skillPattern = /^\[[^\[\]\r\n]*\]$/;
+        const statusPattern = /^(?:IN_PROGRESS|WAITING|BREAK|READY|NEW|ONLINE|OFFLINE|AVAILABLE|BUSY|ON_BREAK|PAUSED|IDLE|ACTIVE|CLOSED|FORWARDED|NOT_READY)$/i;
+        const metricPattern = /^(?:\d+(?:[ \u00a0\u202f]\d{3})*(?:[.,]\d+)?%?|\d{1,3}:\d{2}(?::\d{2})?|[-—–])$/;
+        const candidate = value => String(value ?? '').trim().replace(/^@/, '').toLowerCase();
+        const validReportLogin = value => loginPattern.test(candidate(value)) &&
+            !/^\d+$/.test(candidate(value)) && !statusPattern.test(candidate(value));
+
+        function parse(text) {
+            const raw = String(text ?? '').replace(/\r\n?/g, '\n');
+            // Flatten TSV cells, but never split a skill cell into login tokens.
+            const lines = raw.replace(/\t/g, '\n').split('\n')
+                .map(value => value.trim()).filter(Boolean);
+            let logins = [];
+            const report = lines.some(value => value.startsWith('['));
+            if (report) {
+                // The only positive row marker is a login immediately followed by
+                // a skill list. A selection can end anywhere in that last list.
+                let i = 0;
+                while (i < lines.length) {
+                    const value = lines[i];
+                    if (validReportLogin(value) && lines[i + 1]?.startsWith('[')) {
+                        logins.push(candidate(value));
+                        i++;
+                        let closed = false;
+                        while (i < lines.length) {
+                            const cell = lines[i++];
+                            if (cell.includes(']')) { closed = true; break; }
+                            // A clipped skill list can wrap across physical lines.
+                            // Do not swallow a recognizable later row or status.
+                            if (i < lines.length && (statusPattern.test(cell) ||
+                                (validReportLogin(cell) && lines[i]?.startsWith('[')))) {
+                                throw Error('Незакрытый список навыков внутри отчёта. Проверь скопированные данные.');
+                            }
+                        }
+                        if (!closed) break;
+                        if (i < lines.length && statusPattern.test(lines[i])) i++;
+                        continue;
+                    }
+                    if (metricPattern.test(value) || statusPattern.test(value)) { i++; continue; }
+                    // A final login can be copied without any following cells.
+                    if (i === lines.length - 1 && logins.length && validReportLogin(value)) {
+                        logins.push(candidate(value)); break;
+                    }
+                    throw Error('Не удалось надёжно распознать строку отчёта: ' + value.slice(0, 100));
+                }
+            } else {
+                if (lines.some(value => statusPattern.test(value)) &&
+                    lines.filter(value => metricPattern.test(value)).length >= 2) {
+                    throw Error('Похоже на неполный отчёт без списка навыков.');
+                }
+                logins = raw.split(/[\s,;]+/).map(candidate).filter(Boolean);
+            }
+            const result = [...new Set(logins)];
+            if (!result.length || result.length > 50) throw Error('Введите от 1 до 50 уникальных логинов.');
+            const invalid = result.find(value => !loginPattern.test(value));
+            if (invalid) throw Error('Некорректный логин: ' + invalid);
+            return result;
+        }
+        return { parse };
+    })();
+    // MENTION_INPUT_PARSER_END
+    const Mentions = (() => {
+        const normalize = text => String(text || '').replace(/\s+/g, ' ').trim().replace(/^@/, '').toLowerCase();
+        const logins = MentionLoginParser.parse;
+        const visible = node => node?.isConnected && node.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden';
+        const editors = () => [...document.querySelectorAll('[contenteditable="true"], [contenteditable="plaintext-only"]')]
+            .filter(e => visible(e) && !e.parentElement?.closest('[contenteditable="true"]'));
+        let lastEditor = null, lastEditorRoute = null;
+        document.addEventListener('focusin', event => {
+            const editor = event.target?.closest?.('[contenteditable="true"], [contenteditable="plaintext-only"]');
+            if (editor && visible(editor)) {lastEditor = editor;lastEditorRoute = location.href;}
+        }, true);
+        function editor() {
+            const found = editors();
+            if (found.length > 1 && found.includes(lastEditor) && lastEditorRoute === location.href) return lastEditor;
+            if (found.length === 1) return found[0];
+            throw Error('Нажми в поле сообщения нужного чата, затем снова открой «Упоминания».');
+        }
+        function suggestionComposer(editor) {
+            // ProseMirror mounts its element inside a React-owned container.
+            // The nearest composer owns both this editor and its suggestions.
+            let fiber;
+            for (let node = editor; node && !fiber; node = node.parentElement) {
+                const key = Object.getOwnPropertyNames(node)
+                    .find(name => /^__react(?:Fiber|InternalInstance)\$/.test(name));
+                if (key) fiber = node[key];
+            }
+            for (; fiber; fiber = fiber.return) {
+                const composer = fiber.stateNode;
+                if (typeof composer?.handleSelectSuggest === 'function' &&
+                    typeof composer.editorRef?.current?.insertMentionSuggest === 'function' &&
+                    composer.props && 'suggestions' in composer.props) return composer;
+            }
+            return null;
+        }
+        function rowCandidate(editor, user) {
+            const names = new Set([user.name, user.login].filter(Boolean).map(normalize));
+            const rect = editor.getBoundingClientRect();
+            const near = e => {
+                if (!visible(e) || editor.contains(e)) return false;
+                const b = e.getBoundingClientRect();
+                return b.width > 0 && b.height > 0 && b.height <= 160 && b.bottom <= rect.bottom &&
+                    b.bottom >= rect.top - 220 && b.top < rect.top && b.left < rect.right && b.right > rect.left;
+            };
+            const rows = [...document.querySelectorAll('.yamb-suggest-list-item')].filter(near);
+            const matches = rows.filter(row => {
+                // Current Telemost exposes the name in the title attribute.
+                // The old layout kept it in a separate text element.
+                const title = row.querySelector('.yamb-suggest-item__title');
+                const label = title?.getAttribute('title') ||
+                    row.querySelector('.yamb-suggest-item__title-text')?.textContent ||
+                    title?.textContent;
+                return label && names.has(normalize(label));
+            });
+            return matches.length === 1 ? matches[0] : null;
+        }
+        function previousSuggestions(editor, user) {
+            const composer = suggestionComposer(editor);
+            const items = composer?.props.suggestions;
+            return {
+                items: new Set(Array.isArray(items) ? items : []),
+                row: composer ? null : rowCandidate(editor, user)
+            };
+        }
+        function candidate(editor, user, previous) {
+            const composer = suggestionComposer(editor);
+            if (composer) {
+                const items = composer.props.suggestions;
+                if (!Array.isArray(items)) return null;
+                const guid = user.guid.toLowerCase();
+                const item = items.find(item =>
+                    item?.type === 'mention' &&
+                    String(item.user?.guid).toLowerCase() === guid &&
+                    (item.query === user.login || (item.query === undefined && !previous.items.has(item)))
+                );
+                return item ? {composer, item} : null;
+            }
+            const row = rowCandidate(editor, user);
+            return row && row !== previous.row ? {row} : null;
+        }
+        function choose(option, guard) {
+            guard();
+            if (option.composer) {
+                // This is the handler used by the composer's own suggestion list.
+                if (option.composer.props.suggestions?.includes(option.item)) {
+                    option.composer.handleSelectSuggest(option.item);
+                }
+            } else if (visible(option.row)) {
+                option.row.click();
+            }
+        }
+        function chips(editor, user) {
+            // Confirm Telemost's actual ProseMirror mention, not plain @text.
+            return [...editor.querySelectorAll('span.md-link_mention[data-guid][contenteditable="false"]')]
+                .filter(e => String(e.getAttribute('data-guid')).toLowerCase() === String(user.guid).toLowerCase()).length;
+        }
+        const tick = () => new Promise(resolve => setTimeout(resolve, 75));
+        const cleanText = value => String(value ?? '').replace(/[\u200b\u200c\u200d\u2060\ufeff]/g, '').replace(/\u00a0/g, ' ');
+        const blockTag = node => /^(P|DIV|LI|PRE|BLOCKQUOTE|H[1-6])$/.test(node?.nodeName || '');
+        const placeholder = node => node?.nodeName === 'BR' && (node.classList.contains('ProseMirror-trailingBreak') || node.classList.contains('ProseMirror-separator') || (blockTag(node.parentNode) && node.parentNode.childNodes.length === 1));
+        function snapshot(editor) {
+            function serialize(node) {
+                if (node.nodeType === 3) return cleanText(node.data);
+                if (node.nodeType === 1 && node.matches('[aria-hidden="true"], .ProseMirror-widget') && !node.matches('span.md-link_mention[data-guid]')) return '';
+                if (placeholder(node)) return '';
+                if (node.nodeName === 'BR') return '\n';
+                let text = '', prevBlock = false, first = true;
+                for (const child of node.childNodes) {
+                    const block = blockTag(child);
+                    if (!first && (prevBlock || block)) text += '\n';
+                    text += serialize(child); prevBlock = block; first = false;
+                }
+                return text;
+            }
+            return {text: serialize(editor), tags: JSON.stringify([...editor.querySelectorAll('span.md-link_mention[data-guid]')]
+                .map(node => [node.getAttribute('data-guid'), cleanText(node.textContent)]))};
+        }
+        // Whitespace and editor-only caret sentinels must not make an empty
+        // composer look like a draft or make harmless reflow a fatal error.
+        const contentKey = text => cleanText(text).replace(/\s/g, '');
+        const sameContent = (a,b) => a.tags === b.tags && contentKey(a.text) === contentKey(b.text);
+        function hasContent(editor) {
+            const state = snapshot(editor);
+            return !!contentKey(state.text) || state.tags !== '[]' ||
+                !!editor.querySelector('img:not([contenteditable="false"]), video, audio, [data-attachment-id]');
+        }
+        function sameSnapshot(editor, before) { return sameContent(snapshot(editor), before); }
+        function endCaret(editor) {
+            editor.focus();
+            const range = document.createRange();
+            // A selection at the root boundary can be normalized by ProseMirror
+            // back into the previous paragraph. Anchor inside the final textblock.
+            let host = editor;
+            while (blockTag(host.lastElementChild) && host.lastChild === host.lastElementChild &&
+                host.lastElementChild.getAttribute('contenteditable') !== 'false') host = host.lastElementChild;
+            const last = host.lastChild;
+            if (placeholder(last)) range.setStartBefore(last);
+            else { range.selectNodeContents(host); range.collapse(false); }
+            range.collapse(true);
+            const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range);
+        }
+        // Locate only an actual ProseMirror EditorView attached to THIS editor.
+        // No guessed module IDs and no modifications to React or its state.
+        const views = new WeakMap();
+        function nativeView(editor) {
+            const valid = value => value && value.dom === editor && value.state?.doc &&
+                typeof value.dispatch === 'function' && typeof value.posAtDOM === 'function';
+            if (valid(views.get(editor))) return views.get(editor);
+            const queue = [], seen = new Set();
+            const push = value => { if (value && typeof value === 'object' && !seen.has(value)) { seen.add(value); queue.push(value); } };
+            push(editor.pmViewDesc); push(editor.editorView); push(editor.__editorView);
+            for (let node = editor, i = 0; node && i < 8; node = node.parentElement, i++) {
+                for (const key of Object.getOwnPropertyNames(node)) if (/^__react(?:Fiber|Props|InternalInstance)\$/.test(key)) push(node[key]);
+            }
+            for (let i=0; i<queue.length && i<1800; i++) {
+                const obj = queue[i];
+                try {
+                    if (valid(obj)) { views.set(editor,obj); return obj; }
+                    for (const key of ['view','editorView','editor','current','ref','stateNode','memoizedProps','memoizedState','pendingProps','return','next','value','context','props','child','sibling','alternate','dependencies','firstContext','memoizedValue']) push(obj[key]);
+                    if (i < 300 && !obj.nodeType && !Array.isArray(obj)) {
+                        for (const key of Object.keys(obj).slice(0,35)) if (!/^(dom|ownerDocument|window|document|parentNode|children|state)$/.test(key)) push(obj[key]);
+                    }
+                } catch {}
+            }
+            return null;
+        }
+        // A ProseMirror docView does not have to retain an EditorView pointer.
+        // Observe the actual view passed to its own methods, only on this root,
+        // and restore the original methods immediately after the input action.
+        function observeView(editor) {
+            const desc = editor.pmViewDesc;
+            const restores = [];
+            if (!desc || nativeView(editor)) return () => {};
+            for (const key of ['update', 'updateInner', 'updateChildren', 'setSelection']) {
+                const original = desc[key];
+                if (typeof original !== 'function') continue;
+                const property = Object.getOwnPropertyDescriptor(desc, key);
+                const wrapper = function(...args) {
+                    for (const arg of args) {
+                        if (arg?.dom === editor && arg.state?.doc &&
+                            typeof arg.dispatch === 'function' && typeof arg.posAtDOM === 'function') {
+                            views.set(editor, arg);
+                            break;
+                        }
+                    }
+                    return original.apply(this, args);
+                };
+                try {
+                    Object.defineProperty(desc, key, {configurable:true, writable:true, value:wrapper});
+                    restores.push(() => {
+                        if (desc[key] !== wrapper) return;
+                        if (property) Object.defineProperty(desc,key,property);
+                        else delete desc[key];
+                    });
+                } catch { /* Non-extensible descriptors: use existing resolver. */ }
+            }
+            return () => { for (const restore of restores.reverse()) { try { restore(); } catch {} } };
+        }
+        function modelDoc(editor) {
+            const node = nativeView(editor)?.state.doc || editor.pmViewDesc?.node;
+            return node && typeof node.eq === 'function' && typeof node.child === 'function' && node.type?.schema ? node : null;
+        }
+        function plainTail(node, query) {
+            if (!node?.isTextblock) return false;
+            let text = '';
+            let valid = true;
+            node.forEach(child => {
+                if (!child.isText) valid = false;
+                else text += child.text;
+            });
+            return valid && contentKey(text) === contentKey(query);
+        }
+        // Validate the document model, not the DOM (decorations, placeholder BRs,
+        // zero-width characters and suggestion widgets are not document content).
+        // The only allowed change is an appended query and possibly empty blocks.
+        function tailChange(before, after, query) {
+            if (!before || !after || before.type !== after.type || after.childCount < before.childCount) return false;
+            const lastIndex = before.childCount - 1;
+            for (let i=0;i<lastIndex;i++) if (!before.child(i).eq(after.child(i))) return false;
+            const old = before.lastChild;
+            const current = lastIndex >= 0 ? after.child(lastIndex) : null;
+            let found = false;
+            if (old && !old.eq(current)) {
+                if (!old.isTextblock || !current?.isTextblock || !old.sameMarkup(current) ||
+                    current.content.size < old.content.size ||
+                    !old.eq(current.cut(0,old.content.size))) return false;
+                const suffix = current.cut(old.content.size,current.content.size);
+                if (!plainTail(suffix,query)) {
+                    if (!plainTail(suffix,'')) return false;
+                } else if (query) found = true;
+            }
+            for (let i=before.childCount;i<after.childCount;i++) {
+                const child = after.child(i);
+                if (plainTail(child,'')) continue;
+                if (found || !query || !plainTail(child,query)) return false;
+                found = true;
+            }
+            return query ? found : !found;
+        }
+        function modelEnd(view, tr) {
+            const selection = view.state.selection.constructor.atEnd(tr.doc);
+            return tr.setSelection(selection).setStoredMarks([]);
+        }
+        function dispatchQuery(view, query) {
+            const doc = view.state.doc;
+            const last = doc.lastChild;
+            const tr = view.state.tr;
+            if (last?.isTextblock && !last.content.size) {
+                tr.insertText(query,doc.content.size-1,doc.content.size-1);
+            } else {
+                const paragraph = doc.type.schema.nodes.paragraph;
+                if (!paragraph || !doc.canReplaceWith(doc.childCount,doc.childCount,paragraph)) return false;
+                tr.insert(doc.content.size,paragraph.create(null,doc.type.schema.text(query)));
+            }
+            view.dispatch(modelEnd(view,tr));
+            view.focus();
+            return true;
+        }
+        function deleteAppendedQuery(view, before) {
+            const current = view.state.doc;
+            const lastIndex = before.childCount - 1;
+            const addedToLast = lastIndex < 0 ? 0 :
+                current.child(lastIndex).content.size - before.lastChild.content.size;
+            const originalBlocksEnd = before.content.size + addedToLast;
+            const tr = view.state.tr;
+            // The caller has verified the prefix. Delete newly added blocks
+            // and any appended text in the original last block.
+            if (originalBlocksEnd < current.content.size) tr.delete(originalBlocksEnd, current.content.size);
+            if (addedToLast) tr.delete(before.content.size - 1, originalBlocksEnd - 1);
+            if (!tr.doc.eq(before)) return false;
+            view.dispatch(modelEnd(view, tr).setMeta('addToHistory', false));
+            return true;
+        }
+        async function appendQuery(editor, query, guard) {
+            guard();
+            const before = {doc:modelDoc(editor), dom:snapshot(editor)};
+            const restore = observeView(editor);
+            try {
+                endCaret(editor);
+                const view = nativeView(editor);
+                if (view && before.doc && dispatchQuery(view, query)) {
+                    await tick();guard();
+                } else {
+                    // The initial browser input also lets us capture the real
+                    // EditorView even when React does not expose a reference.
+                    // Never send Enter: insertParagraph is an editing command.
+                    const last = before.doc?.lastChild;
+                    const lastBlock = editor.lastChild;
+                    const emptyLastBlock = blockTag(lastBlock) && [...lastBlock.childNodes].every(node =>
+                        placeholder(node) || (node.nodeType === 3 && !contentKey(node.data)));
+                    if (before.doc ? !(last?.isTextblock && !last.content.size) : hasContent(editor) && !emptyLastBlock) {
+                        document.execCommand('insertParagraph',false,null);
+                        await tick();guard();endCaret(editor);
+                    }
+                    document.execCommand('insertText',false,query);
+                    await tick();guard();
+                }
+                const after = modelDoc(editor);
+                if (before.doc && after) {
+                    if (tailChange(before.doc,after,query)) return before;
+                    if (after.eq(before.doc) || tailChange(before.doc,after,'')) {
+                        if (!after.eq(before.doc) && !await removeQuery(editor,query,before,guard)) throw Error('Не удалось восстановить исходный черновик после ввода.');
+                        return null;
+                    }
+                    throw Error('Модель редактора изменилась не только в конце черновика. Вставка остановлена.');
+                }
+                // Non-ProseMirror compatibility path. Ignore hidden widgets and
+                // inspect the literal editable query, rather than decoration text.
+                if (queryRange(editor,query,before.dom)) return before;
+                if (sameSnapshot(editor,before.dom)) return null;
+                throw Error('Не удалось подтвердить введённый запрос в редакторе.');
+            } finally { restore(); }
+        }
+        function queryRange(editor, query, before) {
+            const walker = document.createTreeWalker(editor,NodeFilter.SHOW_TEXT);
+            const positions=[]; let node;
+            while ((node=walker.nextNode())) {
+                if (node.parentElement?.closest('[contenteditable="false"], [aria-hidden="true"], .ProseMirror-widget')) continue;
+                for (let offset=0;offset<node.length;offset++) {
+                    const char=cleanText(node.data[offset]);
+                    if (char) positions.push({node,offset,char});
+                }
+            }
+            let i=positions.length-1;
+            while (i>=0 && /\s/.test(positions[i].char)) i--;
+            const last=positions[i];
+            for(let j=query.length-1;j>=0;j--,i--) if (positions[i]?.char!==query[j]) return null;
+            const first=positions[i+1];
+            if (!first?.node || !last?.node) return null;
+            if (before) {
+                const now=snapshot(editor);
+                if (now.tags!==before.tags) return null;
+                if (contentKey(now.text) !== contentKey(before.text) + query) return null;
+            }
+            const range=document.createRange();range.setStart(first.node,first.offset);range.setEnd(last.node,last.offset+1);
+            return range;
+        }
+        async function removeQuery(editor, query, before, guard) {
+            guard();
+            const view = nativeView(editor);
+            const doc = view?.state.doc || modelDoc(editor);
+            if (before.doc && doc) {
+                if (doc.eq(before.doc)) return true;
+                if (!tailChange(before.doc,doc,query) && !tailChange(before.doc,doc,'')) return false;
+                if (view) {
+                    if (!deleteAppendedQuery(view, before.doc)) return false;
+                    await tick();guard();
+                    return tailChange(before.doc, view.state.doc, '');
+                }
+                // Native view wasn't exposed: use the actual query's DOM range;
+                // the model above has already proved that it is safe to remove.
+            } else if (sameSnapshot(editor,before.dom)) return true;
+            editor.focus();
+            guard();
+            const range = queryRange(editor, query, before.dom);
+            if (!range) return !!(before.doc && tailChange(before.doc, modelDoc(editor), ''));
+            // Edit only the verified query. A browser delete command can use
+            // a selection that the autocomplete or editor has since moved.
+            if (cleanText(range.toString()) !== query ||
+                range.cloneContents().querySelector('[contenteditable="false"], [data-guid], br, p, div')) return false;
+            const restore = observeView(editor);
+            try {
+                range.deleteContents();
+                range.collapse(true);
+                const selection = window.getSelection();
+                selection.removeAllRanges();
+                selection.addRange(range);
+                await tick();guard();
+                if (!modelDoc(editor)) {
+                    editor.dispatchEvent(new InputEvent('input', {
+                        bubbles: true, inputType: 'deleteContentBackward'
+                    }));
+                    await tick();guard();
+                }
+            } finally { restore(); }
+            const after=modelDoc(editor);
+            return before.doc && after ? after.eq(before.doc) || tailChange(before.doc,after,'') : sameSnapshot(editor,before.dom);
+        }
+        function tagLayout(editor) {
+            const tags=[...editor.querySelectorAll('span.md-link_mention[data-guid][contenteditable="false"]')];
+            const last=tags.at(-1), previous=tags.at(-2);
+            if (!last || !previous) return true;
+            const a=previous.getBoundingClientRect(),b=last.getBoundingClientRect();
+            return b.top>a.top+Math.max(2,a.height/2);
+        }
+        async function ensureTagLine(editor,user,guard) {
+            guard();
+            const chip=[...editor.querySelectorAll('span.md-link_mention[data-guid][contenteditable="false"]')]
+                .filter(node=>String(node.getAttribute('data-guid')).toLowerCase()===String(user.guid).toLowerCase()).at(-1);
+            const view=nativeView(editor);
+            if (!chip || !view || typeof view.nodeDOM!=='function') return tagLayout(editor);
+            try {
+                const parent=chip.parentNode;
+                const pos=view.posAtDOM(parent,[...parent.childNodes].indexOf(chip));
+                const doc=view.state.doc, resolved=doc.resolve(pos);
+                // Only split a top-level paragraph immediately before this actual
+                // mention. Never split inside an atom, a link or a nested block.
+                const nativeNode=view.nodeDOM(pos);
+                if (resolved.depth!==1 || !resolved.parent.isTextblock ||
+                    !nativeNode || !(nativeNode===chip || nativeNode.contains?.(chip))) return tagLayout(editor);
+                const offset=resolved.parentOffset;
+                if (!offset || plainTail(resolved.parent.cut(0,offset),'')) return tagLayout(editor);
+                const blockIndex=resolved.index(0), old=doc.child(blockIndex);
+                const tr=view.state.tr.split(pos), after=tr.doc;
+                if (after.childCount!==doc.childCount+1) return tagLayout(editor);
+                const left=after.child(blockIndex), right=after.child(blockIndex+1);
+                if (!old.eq(left.copy(left.content.append(right.content)))) return tagLayout(editor);
+                for(let i=0;i<doc.childCount;i++) {
+                    if (i===blockIndex) continue;
+                    if (!doc.child(i).eq(after.child(i+(i>blockIndex?1:0)))) return tagLayout(editor);
+                }
+                view.dispatch(modelEnd(view,tr));view.focus();
+                await tick();guard();
+            } catch (error) { guard(); /* Unsupported schema: keep existing real tag. */ }
+            return tagLayout(editor);
+        }
+        async function appendMessage(editor,message,guard) {
+            guard();
+            const view=nativeView(editor);
+            if (view) {
+                const doc=view.state.doc, paragraph=doc.type.schema.nodes.paragraph;
+                if (paragraph && doc.canReplaceWith(doc.childCount,doc.childCount,paragraph)) {
+                    const lines=['',...message.replace(/\r\n?/g,'\n').split('\n')];
+                    const nodes=lines.map(line=>paragraph.create(null,line?doc.type.schema.text(line):null));
+                    const tr=view.state.tr.insert(doc.content.size,nodes);
+                    const expected=tr.doc;
+                    view.dispatch(modelEnd(view,tr));view.focus();
+                    await tick();guard();return view.state.doc.eq(expected);
+                }
+            }
+            endCaret(editor);
+            const before=snapshot(editor);
+            document.execCommand('insertText',false,'\n\n'+message);
+            await tick();guard();
+            const now=snapshot(editor);
+            return now.tags===before.tags && contentKey(now.text)===contentKey(before.text)+contentKey(message);
+        }
+        function diagnostic(editor) {
+            if (!editor) return '';
+            const blocks = [...editor.children].map(node=>node.tagName).slice(0,60).join(',');
+            const composer = suggestionComposer(editor);
+            const options = composer ? composer.props.suggestions?.length ?? 0 :
+                [...document.querySelectorAll('.yamb-suggest-list-item')].filter(visible).length;
+            return '\nДиагностика упоминаний ' + SCRIPT_VERSION + ': блоки=' + (blocks || 'нет') + '; BR=' + editor.querySelectorAll('br').length +
+                '; упоминания=' + editor.querySelectorAll('span.md-link_mention[data-guid]').length +
+                '; подсказки=' + options + ' (' + (composer ? 'редактор' : 'экран') + ')' +
+                '; модель=' + (nativeView(editor) ? 'EditorView найден' : modelDoc(editor) ? 'документ найден, EditorView недоступен' : 'не найдена') + '; white-space=' + getComputedStyle(editor).whiteSpace + '; класс=' + String(editor.className || '').slice(0,160) + '.';
+        }
+        async function until(check, guard, timeout = 6500) {
+            const started = Date.now();
+            while (Date.now() - started < timeout) {
+                guard(); const result = check(); if (result) return result;
+                await new Promise(resolve => setTimeout(resolve, 100));
+            }
+            return null;
+        }
+        return { normalize, logins, editor, previousSuggestions, candidate, chips, endCaret, appendQuery, appendMessage, tagLayout, ensureTagLine, snapshot, sameSnapshot, removeQuery, diagnostic, until, choose };
+    })();
+    function wireMentionMacros(doc, messageInput) {
+        const key = 'telemost-finder.mention-macros';
+        const example = 'Подключите, пожалуйста, допом линию Большие заказы еды\n\nСкрин в треды';
+        const dropdown = doc.getElementById('mt-macros');
+        const controls = doc.getElementById('mt-macro-controls');
+        const list = doc.getElementById('mt-macro-list');
+        const empty = doc.getElementById('mt-macro-empty');
+        const status = doc.getElementById('mt-macro-status');
+        function read() {
+            const stored = window.localStorage.getItem(key);
+            if (stored === null) return [example];
+            const values = JSON.parse(stored);
+            return Array.isArray(values) ? values.filter(value => typeof value === 'string' && value.trim()) : [];
+        }
+        function render(phrases) {
+            list.replaceChildren();
+            empty.hidden = phrases.length > 0;
+            for (const phrase of phrases) {
+                const row = doc.createElement('li');
+                const use = doc.createElement('button');
+                use.type = 'button';
+                use.className = 'mt-macro-phrase';
+                const preview = phrase.trim();
+                use.textContent = preview.length > 160 ? preview.slice(0, 160) + '…' : preview;
+                use.addEventListener('click', () => {
+                    messageInput.value = phrase;
+                    dropdown.open = false;
+                    messageInput.focus();
+                });
+                const remove = doc.createElement('button');
+                remove.type = 'button';
+                remove.textContent = 'Удалить';
+                remove.setAttribute('aria-label', 'Удалить фразу «' + use.textContent + '»');
+                remove.addEventListener('click', () => {
+                    save(items => items.filter(item => item !== phrase), 'Фраза удалена.');
+                });
+                row.append(use, remove);
+                list.append(row);
+            }
+        }
+        function save(edit, notice) {
+            try {
+                const phrases = edit(read());
+                window.localStorage.setItem(key, JSON.stringify(phrases));
+                render(phrases);
+                status.textContent = notice;
+            } catch {
+                status.textContent = 'Не удалось сохранить список фраз в браузере.';
+            }
+        }
+        dropdown.addEventListener('toggle', () => {
+            if (!dropdown.open) return;
+            status.textContent = '';
+            try { render(read()); }
+            catch { status.textContent = 'Не удалось загрузить список фраз из браузера.'; }
+        });
+        doc.getElementById('mt-macro-add').addEventListener('click', () => {
+            const phrase = messageInput.value;
+            if (!phrase.trim()) {
+                status.textContent = 'Введи фразу в поле текста и нажми «Сохранить текст из поля».';
+                return;
+            }
+            save(items => [...new Set([...items, phrase])], 'Фраза сохранена.');
+        });
+        return controls;
+    }
+
+    function wireMentions(doc) {
+        const $ = selector => doc.querySelector(selector);
+        const input = $('#mt-logins'), messageInput = $('#mt-message'), start = $('#mt-start'), stop = $('#mt-stop'), status = $('#mt-status'), preview = $('#mt-preview');
+        const macroControls = wireMentionMacros(doc, messageInput);
+        let running = false, stopReason = '';
+        const refreshPreview = () => {
+            preview.hidden = !input.value.trim();
+            if (preview.hidden) return;
+            try {
+                const logins = Mentions.logins(input.value);
+                preview.style.color = '#a6e6bf';
+                preview.textContent = `Распознано ${logins.length} логинов: ${logins.map(login => '@' + login).join(', ')}`;
+            } catch (error) {
+                preview.style.color = '#ffd67d';
+                preview.textContent = error.message;
+            }
+        };
+        input.addEventListener('input', refreshPreview);
+        refreshPreview();
+        stop.addEventListener('click', () => { if (running) stopReason = 'Остановлено кнопкой «Остановить». Уже вставленные упоминания оставлены в черновике.'; });
+        start.addEventListener('click', async () => {
+            if (running) return;
+            let target, completed = 0, current = '';
+            const skipped = [], layoutWarnings = [];
+            const layoutReport = () => layoutWarnings.length ? '\nРедактор не сохранил переносы у: ' + layoutWarnings.map(x=>'@'+x).join(', ') + '. Теги добавлены; проверь расположение.' : '';
+            const skip = (login, reason) => skipped.push({login, reason});
+            const report = () => skipped.length ? '\nПропущено: ' + skipped.length + '\n' + skipped.map(row => '@' + row.login + ' — ' + row.reason).join('\n') : '\nПропущено: 0';
+            // Only a deliberate interaction with the actual target composer or
+            // its native suggestion list may interrupt insertion. Clicking the
+            // launcher, reading chats or using unrelated controls is NOT Stop.
+            const onEdit = event => {
+                if (!event.isTrusted || !target) return;
+                const inComposer = target.contains(event.target);
+                const inSuggestion = event.type === 'pointerdown' &&
+                    event.target?.closest?.('.yamb-suggest-list-item');
+                if (inComposer || inSuggestion) {
+                    stopReason = 'Остановлено из-за ручного действия в редакторе или списке подсказок. Уже вставленные упоминания оставлены в черновике.';
+                }
+            };
+            try {
+                const logins = Mentions.logins(input.value);
+                const message = messageInput.value;
+                if (message.length > 20000) throw Error('Текст сообщения слишком длинный (больше 20 000 символов).');
+                target = Mentions.editor();
+                const route = location.href, account = sessionContext;
+                if (!account) throw Error('Сессия Телемоста ещё не определена. Открой чат и попробуй снова.');
+                const guard = () => {
+                    if (stopReason) throw Error(stopReason);
+                    if (location.href !== route || !target.isConnected ||
+                        sessionContext?.uid !== account.uid || sessionContext?.organizationId !== account.organizationId)
+                        throw Error('Чат или аккаунт изменился. Вставка остановлена.');
+                };
+                running = true; stopReason = ''; start.disabled = true; stop.disabled = false; input.disabled = true;messageInput.disabled = true;
+                macroControls.disabled = true;
+                const frame = document.getElementById(IDS.frame);
+                if (frame) frame.dataset.mentionsRunning = 'true';
+                target.addEventListener('paste', onEdit, true);
+                document.addEventListener('pointerdown',onEdit,true);document.addEventListener('keydown',onEdit,true);
+                // Resolve all logins before changing the draft.
+                const users = [], seenGuids = new Set();
+                for (const [index, login] of logins.entries()) {
+                    current = login;guard();status.textContent = `Проверяю ${index + 1}/${logins.length}: ${login}…`;
+                    let timeout;let response;
+                    try { response = await Promise.race([api('search', {query:login, entities:['users_and_chats'], limit:30}),
+                        new Promise((_,reject)=>{timeout=setTimeout(()=>reject(Error('Поиск сотрудника не ответил за 12 секунд.')),12000);})]);
+                    } catch (error) {
+                        guard();
+                        if (error.fatal) throw error;
+                        skip(login, 'ошибка поиска: ' + error.message); continue;
+                    } finally {clearTimeout(timeout);}
+                    guard();const user = Broadcast.exactUser(login, response?.data?.users_and_chats?.items || [], account.organizationId);
+                    if (user.status !== 'ready') {
+                        skip(login, user.status === 'missing' ? 'не найден в поиске' : 'не удалось однозначно определить сотрудника'); continue;
+                    }
+                    const guid = user.guid.toLowerCase();
+                    if (seenGuids.has(guid)) { skip(login, 'дубликат сотрудника'); continue; }
+                    seenGuids.add(guid);users.push(user);
+                }
+                guard();
+                if (!users.length) {
+                    status.textContent = 'Никого не удалось подтвердить. Черновик не изменён.' + report();
+                    return;
+                }
+                // Hide before interacting with the composer.
+                setFinderOpen(false);
+                target.focus();
+                await new Promise(resolve=>requestAnimationFrame(()=>resolve()));
+                guard();Mentions.endCaret(target);
+                for (const [index, user] of users.entries()) {
+                    current = user.login;guard();status.textContent = `Упоминание ${index + 1}/${users.length}: ${current}…`;
+                    const before = Mentions.chips(target, user);
+                    const previous = Mentions.previousSuggestions(target, user);
+                    const query = '@' + current;
+                    const draftBefore = await Mentions.appendQuery(target, query, guard);
+                    if (!draftBefore) { skip(current, 'редактор не принял запрос'); continue; }
+                    status.textContent = `Упоминание ${index + 1}/${users.length}: ${current} — жду подсказку…`;
+                    const option = await Mentions.until(() => Mentions.candidate(target, user, previous), guard, 1500);
+                    if (option) Mentions.choose(option, guard);
+                    const confirmed = option && await Mentions.until(() => Mentions.chips(target, user) > before, guard, 1500);
+                    if (!confirmed) {
+                        if (!await Mentions.removeQuery(target, query, draftBefore, guard)) {
+                            throw Error('Не удалось безопасно удалить запрос для ' + current + '. Проверь черновик.');
+                        }
+                        skip(current, option ? 'Телемост не подтвердил тег' : 'нет однозначной подсказки в текущем чате');
+                        continue;
+                    }
+                    completed++;
+                    await sleep(100); guard();
+                    if (!await Mentions.ensureTagLine(target,user,guard)) layoutWarnings.push(current);
+                }
+                guard();
+                let messageWarning = '';
+                if (message.trim() && completed && !await Mentions.appendMessage(target, message, guard)) {
+                    messageWarning = '\nОбщий текст не подтверждён редактором — добавь его вручную.';
+                }
+                status.textContent = (completed ? `Готово: ${completed} из ${logins.length} упоминаний в черновике. Проверь текст и отправь сообщение самостоятельно.` : 'Ни одного упоминания не добавлено. Общий текст не вставлен.') + report() + layoutReport() + messageWarning + (!completed || layoutWarnings.length ? Mentions.diagnostic(target) : '');
+                if (skipped.length || layoutWarnings.length || messageWarning) setFinderOpen(true);
+            } catch (error) { setFinderOpen(true);status.textContent = `${error.message} Добавлено: ${completed}.${current ? ' Текущий логин: ' + current + '.' : ''}` + report() + layoutReport() + Mentions.diagnostic(target); }
+            finally {
+                target?.removeEventListener('paste', onEdit, true);
+                document.removeEventListener('pointerdown',onEdit,true);document.removeEventListener('keydown',onEdit,true);
+                const frame = document.getElementById(IDS.frame);
+                if (frame) delete frame.dataset.mentionsRunning;
+                running = false;start.disabled = false;stop.disabled = true;input.disabled = false;messageInput.disabled = false;
+                macroControls.disabled = false;
+            }
+        });
+    }
+    // MENTIONS_END
+
+    function wireBroadcast(doc) {
+        const $ = selector => doc.querySelector(selector);
+        const elements = {
+            logins: $("#bc-logins"), message: $("#bc-message"), check: $("#bc-check"),
+            send: $("#bc-send"), stop: $("#bc-stop"), account: $("#bc-account"),
+            status: $("#bc-status"), preview: $("#bc-preview"), summary: $("#bc-summary"),
+            table: $("#bc-table"), rows: $("#bc-rows"), progress: $("#bc-progress"),
+            diagnose: $("#bc-diagnose"), diagnosticWrap: $("#bc-diagnostic-wrap"),
+            diagnostic: $("#bc-diagnostic"), copyDiagnostic: $("#bc-copy-diagnostic")
+        };
+        const labels = {
+            ready: "Готов", missing: "Не найден", ambiguous: "Неоднозначный логин",
+            unverified: "Найдены кандидаты — подтвердите сотрудника", duplicate: "Этот сотрудник уже в списке",
+            error: "Ошибка проверки", sending: "Отправляется…", sent: "Отправлено",
+            failed: "Не отправлено", unknown: "Результат неизвестен — рассылка остановлена"
+        };
+        // Direct-отправка через штатный внутренний pipeline Telemost; UI не переключается.
+        const controller = new Broadcast.Controller({
+            getSession: () => sessionContext,
+            transport: DirectBroadcastTransport,
+            search: async login => {
+                const response = await api("search", { query: login, entities: ["users_and_chats"], limit: 30 });
+                return response?.data?.users_and_chats?.items || [];
+            },
+            onChange: render
+        });
+        function render() {
+            const busy = controller.checking || controller.running;
+            elements.logins.disabled = busy; elements.message.disabled = busy;
+            elements.check.disabled = busy;
+            elements.send.disabled = !controller.canSend();
+            elements.stop.disabled = !controller.running || controller.stopRequested;
+            elements.diagnose.disabled = busy;
+            const ready = controller.rows.filter(row => row.status === "ready").length;
+            elements.send.textContent = "Отправить " + ready + " получателям";
+            elements.account.textContent = sessionContext
+                ? "Аккаунт текущей сессии: UID " + sessionContext.uid + " · организация " + sessionContext.organizationId
+                : "Аккаунт не определён. Откройте чат в Телемосте; при необходимости обновите страницу после установки userscript.";
+            if (controller.notice) elements.status.textContent = controller.notice;
+            elements.preview.hidden = !controller.checked && !controller.running;
+            elements.preview.textContent = controller.message;
+            elements.summary.textContent = controller.checked ? "Итоговый текст ниже. Проверено: " + controller.rows.length + ", готовы: " + ready + "." : "";
+            elements.table.hidden = !controller.rows.length;
+            elements.rows.replaceChildren();
+            for (const [index, row] of controller.rows.entries()) {
+                const tr = doc.createElement("tr");
+                for (const value of [row.login, row.name || "—", (row.manual && row.status === "ready" ? "Подтверждён вручную" : labels[row.status] || row.status) + (row.detail ? ": " + row.detail : "")]) {
+                    const td = doc.createElement("td"); td.textContent = value; tr.appendChild(td);
+                }
+                if (row.candidates?.length && (row.manual || ["unverified", "ambiguous"].includes(row.status))) {
+                    const select = doc.createElement("select");
+                    select.setAttribute("aria-label", "Подтвердить сотрудника для " + row.login);
+                    const placeholder = doc.createElement("option"); placeholder.value = "";
+                    placeholder.textContent = "Выберите сотрудника…"; select.appendChild(placeholder);
+                    for (const candidate of row.candidates) {
+                        const option = doc.createElement("option"); option.value = candidate.guid;
+                        option.textContent = candidate.name + " · " + (candidate.identifiers.join(", ") || "GUID " + candidate.guid);
+                        select.appendChild(option);
+                    }
+                    select.value = row.manual ? row.guid : "";
+                    select.disabled = busy || !controller.checked || !controller.sameAccount();
+                    select.addEventListener("change", () => controller.confirmRecipient(index, select.value));
+                    const hint = doc.createElement("div"); hint.className = "candidate-hint";
+                    hint.textContent = "Логин не подтверждён автоматически. Выбирайте только знакомого сотрудника.";
+                    tr.children[1].appendChild(select); tr.children[1].appendChild(hint);
+                }
+                elements.rows.appendChild(tr);
+            }
+            const completed = controller.rows.filter(row => ["sent", "failed", "unknown"].includes(row.status)).length;
+            elements.progress.hidden = !controller.running && !completed;
+            elements.progress.max = Math.max(1, controller.rows.filter(row => !["missing", "ambiguous", "unverified", "duplicate", "error"].includes(row.status)).length);
+            elements.progress.value = completed;
+        }
+        elements.logins.addEventListener("input", () => controller.invalidate());
+        elements.message.addEventListener("input", () => controller.updateMessage(elements.message.value));
+        elements.check.addEventListener("click", () => { void controller.check(elements.logins.value, elements.message.value); });
+        elements.send.addEventListener("click", () => {
+            // Отправка без браузерного confirm; предварительная проверка
+            // получателей и canSend() остаются обязательными.
+            const ready = controller.rows.filter(row => row.status === "ready").length;
+            if (!ready || !controller.canSend()) return;
+            void controller.send();
+        });
+        elements.stop.addEventListener("click", () => controller.stop());
+        elements.diagnose.addEventListener("click", async () => {
+            if (controller.running || controller.checking) return;
+            elements.diagnose.disabled = true;
+            elements.status.textContent = "Проверяю совместимость Телемоста. Сообщения не отправляются…";
+            try {
+                const report = await DirectBroadcastTransport.diagnostic();
+                elements.diagnostic.value = JSON.stringify(report, null, 2);
+                elements.diagnosticWrap.hidden = false;
+                elements.status.textContent = report?.lastSendFailure
+                    ? "Последняя попытка завершилась ошибкой на этапе «" + report.lastSendFailure.stage +
+                        "». Подробности в отчёте ниже."
+                    : report?.result === "ready_not_tested"
+                    ? "Найдено Redux-хранилище чатов с поддержкой thunk. Создание чата и реальная отправка ещё не проверены."
+                    : "Найдена несовместимость. Передайте отчёт разработчику; сообщения не отправлялись.";
+            } catch (error) {
+                elements.status.textContent = "Ошибка диагностики: " + error.message;
+            } finally {
+                elements.diagnose.disabled = controller.running || controller.checking;
+            }
+        });
+        elements.copyDiagnostic.addEventListener("click", async () => {
+            elements.diagnostic.select();
+            try { await navigator.clipboard.writeText(elements.diagnostic.value); }
+            catch { doc.execCommand("copy"); }
+        });
+        let lastAccountKey = "";
+        sessionListeners.add(() => {
+            const accountKey = sessionContext ? sessionContext.uid + ":" + sessionContext.organizationId : "";
+            if (accountKey !== lastAccountKey) {
+                if (controller.checked || controller.checking || controller.running) controller.invalidate();
+                lastAccountKey = accountKey;
+            }
+            render();
+        });
+        function selectTab(tab) {
+            for (const name of ['search','broadcast','mentions']) $('#tab-'+name).setAttribute('aria-selected',String(name===tab));
+            $('#search-controls').hidden=tab!=='search';$('#results').hidden=tab!=='search';
+            $('#broadcast').hidden=tab!=='broadcast';$('#mentions').hidden=tab!=='mentions';
+        }
+        $('#tab-search').addEventListener('click',()=>selectTab('search'));
+        $('#tab-broadcast').addEventListener('click',()=>selectTab('broadcast'));
+        $('#tab-mentions').addEventListener('click',()=>selectTab('mentions'));
+        wireMentions(doc);
+        lastAccountKey = sessionContext ? sessionContext.uid + ":" + sessionContext.organizationId : "";
+        render();
+    }
+
+    function wireFrame(
+        frame,
+        doc
+    ) {
+        const $ =
+            selector =>
+                doc.querySelector(
+                    selector
+                );
+
+        wireBroadcast(doc);
+
+        const ui = {
+            close:
+                $("#close"),
+
+            chat:
+                $("#chat"),
+
+            login:
+                $("#login"),
+
+            search:
+                $("#search"),
+
+            status:
+                $("#status"),
+
+            progress:
+                $("#progress"),
+
+            progressBar:
+                $("#progressBar"),
+
+            export:
+                $("#export"),
+
+            results:
+                $("#results")
+        };
+
+        let currentChat =
+            null;
+
+        let currentUser =
+            null;
+
+        let currentMessages =
+            [];
+
+        function esc(value) {
+            const div =
+                doc.createElement(
+                    "div"
+                );
+
+            div.textContent =
+                String(
+                    value ?? ""
+                );
+
+            return div.innerHTML;
+        }
+
+        function closeFinder() {
+            setFinderOpen(false);
+        }
+
+        function setProgress(
+            loaded,
+            total
+        ) {
+            if (
+                !total ||
+                total <= 100
+            ) {
+                ui.progress
+                    .style.display =
+                        "none";
+
+                return;
+            }
+
+            ui.progress
+                .style.display =
+                    "block";
+
+            const percent =
+                Math.max(
+                    0,
+                    Math.min(
+                        100,
+                        (
+                            loaded /
+                            total
+                        ) * 100
+                    )
+                );
+
+            ui.progressBar
+                .style.width =
+                    `${percent}%`;
+        }
+
+        ui.close
+            .addEventListener(
+                "click",
+                closeFinder
+            );
+
+        // ========================================================
+        // SEARCH ACTION
+        // ========================================================
+
+        async function runSearch() {
+            const login =
+                ui.login
+                    .value
+                    .trim();
+
+            if (!login) {
+                ui.status
+                    .textContent =
+                        "Введи логин.";
+
+                ui.login.focus();
+
+                return;
+            }
+
+            ui.search.disabled =
+                true;
+
+            ui.export
+                .style.display =
+                    "none";
+
+            ui.progress
+                .style.display =
+                    "none";
+
+            ui.progressBar
+                .style.width =
+                    "0%";
+
+            currentChat =
+                null;
+
+            currentUser =
+                null;
+
+            currentMessages =
+                [];
+
+            ui.results
+                .innerHTML = `
+                    <div class="empty">
+                        Поиск…
+                    </div>
+                `;
+
+            try {
+                // --------------------------------------------
+                // CHAT
+                // --------------------------------------------
+
+                ui.status
+                    .textContent =
+                        "Определяю открытый чат…";
+
+                const chat =
+                    await resolveCurrentChat();
+
+                if (!chat) {
+                    ui.chat
+                        .textContent =
+                            "⚠️ Групповой чат не определён";
+
+                    ui.status
+                        .textContent =
+                            "Открой нужный групповой чат.";
+
+                    ui.results
+                        .innerHTML = `
+                            <div class="empty">
+                                На личках Finder ничего не делает.<br>
+                                Открой групповой чат.
+                            </div>
+                        `;
+
+                    return;
+                }
+
+                currentChat =
+                    chat;
+
+                ui.chat
+                    .textContent =
+                        `💬 ${chat.title}`;
+
+                // --------------------------------------------
+                // USER
+                // --------------------------------------------
+
+                ui.status
+                    .textContent =
+                        "Ищу сотрудника…";
+
+                const user =
+                    await resolveUser(
+                        login
+                    );
+
+                if (!user) {
+                    ui.status
+                        .textContent =
+                            "Пользователь не найден.";
+
+                    ui.results
+                        .innerHTML = `
+                            <div class="empty">
+                                Пользователь не найден
+                            </div>
+                        `;
+
+                    return;
+                }
+
+                currentUser =
+                    user;
+
+                // --------------------------------------------
+                // ALL MESSAGES
+                // --------------------------------------------
+
+                ui.status
+                    .textContent =
+                        `Загружаю сообщения ${user.name}…`;
+
+                const started =
+                    performance.now();
+
+                const result =
+                    await collectAllMessages(
+                        chat,
+                        user,
+                        progress => {
+                            setProgress(
+                                progress.collected,
+                                progress.expectedTotal
+                            );
+
+                            if (
+                                progress.expectedTotal >
+                                100
+                            ) {
+                                ui.status
+                                    .textContent =
+                                        `Загружаю все сообщения: ${progress.collected} / ${progress.expectedTotal} · запросов ${progress.requests}`;
+                            }
+                        }
+                    );
+
+                // --------------------------------------------
+                // MENTIONS
+                // --------------------------------------------
+
+                ui.status
+                    .textContent =
+                        "Обрабатываю упоминания…";
+
+                const allMentionGuids =
+                    new Set();
+
+                for (
+                    const item
+                    of result.items
+                ) {
+                    const text =
+                        getRawText(
+                            item
+                        );
+
+                    for (
+                        const guid
+                        of extractMentionGuids(
+                            text
+                        )
+                    ) {
+                        allMentionGuids
+                            .add(
+                                guid
+                            );
+                    }
+                }
+
+                if (
+                    allMentionGuids.size
+                ) {
+                    await resolveMentionGuids(
+                        [
+                            ...allMentionGuids
+                        ]
+                    );
+                }
+
+                // --------------------------------------------
+                // FINAL MODEL
+                // --------------------------------------------
+
+                currentMessages =
+                    result.items.map(
+                        (
+                            item,
+                            index
+                        ) => {
+                            const rawText =
+                                getRawText(
+                                    item
+                                );
+
+                            const mentionGuids =
+                                extractMentionGuids(
+                                    rawText
+                                );
+
+                            const mentions =
+                                [
+                                    ...new Set(
+                                        mentionGuids
+                                            .map(
+                                                guid =>
+                                                    mentionCache
+                                                        .get(
+                                                            guid.toLowerCase()
+                                                        )
+                                            )
+                                            .filter(
+                                                Boolean
+                                            )
+                                    )
+                                ];
+
+                            return {
+                                index,
+
+                                raw:
+                                    item,
+
+                                timestamp:
+                                    getTimestamp(
+                                        item
+                                    ),
+
+                                messageId:
+                                    getMessageId(
+                                        item
+                                    ),
+
+                                rawText,
+
+                                text:
+                                    replaceMentions(
+                                        rawText
+                                    ),
+
+                                mentions
+                            };
+                        }
+                    );
+
+                const seconds =
+                    (
+                        (
+                            performance.now()
+                            -
+                            started
+                        )
+                        /
+                        1000
+                    ).toFixed(1);
+
+                setProgress(
+                    currentMessages.length,
+                    result.total
+                );
+
+                ui.progressBar
+                    .style.width =
+                        "100%";
+
+                if (
+                    result.complete
+                ) {
+                    ui.status
+                        .textContent =
+                            `✓ ${user.name}: ${currentMessages.length} сообщений · ${result.requests} запросов · ${seconds} сек.`;
+                } else {
+                    ui.status
+                        .textContent =
+                            `⚠️ Загружено ${currentMessages.length} из примерно ${result.total}. Один из временных диапазонов упёрся в защитный лимит.`;
+                }
+
+                // --------------------------------------------
+                // RENDER
+                // --------------------------------------------
+
+                if (
+                    !currentMessages.length
+                ) {
+                    ui.results
+                        .innerHTML = `
+                            <div class="empty">
+                                Сообщений пользователя
+                                в этом чате нет.
+                            </div>
+                        `;
+
+                    return;
+                }
+
+                const warning =
+                    !result.complete
+                        ? `
+                            <div class="warning">
+                                История может быть неполной:
+                                один из временных диапазонов
+                                содержал слишком много сообщений.
+                            </div>
+                        `
+                        : "";
+
+                ui.results
+                    .innerHTML =
+                        warning
+                        +
+                        currentMessages
+                            .map(
+                                (
+                                    message,
+                                    index
+                                ) => `
+<div
+    class="message"
+    data-index="${index}"
+    title="Перейти к исходному сообщению"
+>
+    <div class="date">
+        #${index + 1}
+        ·
+        ${esc(
+            formatDate(
+                message.timestamp
+            )
+        )}
+    </div>
+
+    <div class="text">${
+        esc(
+            message.text ||
+            "[сообщение без текстового содержимого]"
+        )
+    }</div>
+
+    <div class="jump">
+        Открыть исходное сообщение →
+    </div>
+</div>
+                                `
+                            )
+                            .join("");
+
+                ui.export
+                    .style.display =
+                        "block";
+
+                ui.export
+                    .textContent =
+                        `↓ Excel — ${currentMessages.length} сообщений`;
+
+            } catch (
+                error
+            ) {
+                console.error(
+                    "TM Finder:",
+                    error
+                );
+
+                ui.status
+                    .textContent =
+                        "Ошибка";
+
+                ui.results
+                    .innerHTML = `
+                        <div class="error">
+                            ${esc(
+                                error.message
+                            )}
+                        </div>
+                    `;
+
+            } finally {
+                ui.search.disabled =
+                    false;
+            }
+        }
+
+        ui.search
+            .addEventListener(
+                "click",
+                runSearch
+            );
+
+        ui.login
+            .addEventListener(
+                "keydown",
+                event => {
+                    if (
+                        event.key ===
+                        "Enter"
+                    ) {
+                        runSearch();
+                    }
+                }
+            );
+
+        // ========================================================
+        // CLICK RESULT -> DIRECT DEEP LINK
+        // ========================================================
+
+        ui.results
+            .addEventListener(
+                "click",
+                event => {
+                    const card =
+                        event.target
+                            .closest(
+                                ".message"
+                            );
+
+                    if (!card) {
+                        return;
+                    }
+
+                    const index =
+                        Number(
+                            card.dataset.index
+                        );
+
+                    const message =
+                        currentMessages[
+                            index
+                        ];
+
+                    if (
+                        !message ||
+                        !currentChat
+                    ) {
+                        return;
+                    }
+
+                    try {
+                        jumpToMessage(
+                            currentChat,
+                            message
+                        );
+                    } catch (
+                        error
+                    ) {
+                        console.error(
+                            "TMF jump:",
+                            error
+                        );
+
+                        ui.status
+                            .textContent =
+                                `Не удалось перейти: ${error.message}`;
+                    }
+                }
+            );
+
+        // ========================================================
+        // XLSX
+        // ========================================================
+
+        ui.export
+            .addEventListener(
+                "click",
+                () => {
+                    if (
+                        !currentChat ||
+                        !currentUser ||
+                        !currentMessages.length
+                    ) {
+                        return;
+                    }
+
+                    try {
+                        exportXlsx(
+                            currentChat,
+                            currentUser,
+                            currentMessages
+                        );
+
+                        const oldText =
+                            ui.export
+                                .textContent;
+
+                        ui.export
+                            .textContent =
+                                "✓ Excel выгружен";
+
+                        setTimeout(
+                            () => {
+                                ui.export
+                                    .textContent =
+                                        oldText;
+                            },
+                            1500
+                        );
+
+                    } catch (
+                        error
+                    ) {
+                        console.error(
+                            "TMF Excel:",
+                            error
+                        );
+
+                        ui.status
+                            .textContent =
+                                `Ошибка Excel: ${error.message}`;
+                    }
+                }
+            );
+    }
+
+    // ============================================================
+    // START
+    // ============================================================
+
+    function start() {
+        createLauncher();
+        createFrame();
+
+        // Срабатывает в capture-фазе, даже если Телемост перехватывает
+        // обычные клики. События внутри iframe не считаются внешними.
+        document.addEventListener("pointerdown", event => {
+            const frame = document.getElementById(IDS.frame);
+            const launcher = document.getElementById(IDS.launcher);
+            if (!event.isTrusted || !frame || frame.style.display !== "block") return;
+            if (frame.contains(event.target) || launcher?.contains(event.target)) return;
+            setFinderOpen(false);
+        }, true);
+
+        console.log(
+            "✅ Telemost Message Finder v" + SCRIPT_VERSION
+        );
+    }
+
+    if (document.body) {
+        start();
+    } else {
+        window.addEventListener(
+            "DOMContentLoaded",
+            start,
+            {
+                once: true
+            }
+        );
+    }
+
+})();
